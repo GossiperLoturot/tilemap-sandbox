@@ -53,6 +53,13 @@ pub struct ItemPage {
     pub version: u64,
     pub id: InventoryId,
     pub items: Vec<Item>,
+    reserved: Vec<Item>,
+}
+
+impl ItemPage {
+    fn reserved(&self, kind: u16) -> u32 {
+        self.reserved.iter().find(|v| v.archetype_id == kind).map_or(0, |v| v.amount)
+    }
 }
 
 #[derive(Debug)]
@@ -102,6 +109,7 @@ impl ItemStorage {
             version: Default::default(),
             id: inventory_id,
             items: Default::default(),
+            reserved: Vec::new(),
         });
         self.inventories.push(inventory);
         self.id_index.insert(page_id);
@@ -109,7 +117,23 @@ impl ItemStorage {
         Ok(inventory_id)
     }
 
+    pub fn set_reservation(&mut self, id: InventoryId, items: &[Item]) -> Result<(), ItemError> {
+        let index = self.page_index(id)?;
+        for (i, item) in items.iter().enumerate() {
+            if item.amount == 0 || items[..i].iter().any(|v| v.archetype_id == item.archetype_id)
+                || self.get_amount(id, item.archetype_id)? < item.amount {
+                return Err(ItemError::ItemConflict);
+            }
+        }
+        self.pages[index].reserved.clear();
+        self.pages[index].reserved.extend_from_slice(items);
+        Ok(())
+    }
+
     pub fn remove_inventory(&mut self, inventory_id: InventoryId) -> Result<Inventory, ItemError> {
+        if !self.pages[self.page_index(inventory_id)?].reserved.is_empty() {
+            return Err(ItemError::InventoryConflict);
+        }
         let page_id = self.id_index.try_remove(usize::try_from(inventory_id).map_err(|_| ItemError::InventoryNotFound)?).ok_or(ItemError::InventoryNotFound)?;
 
         let _ = self.pages.swap_remove(page_id as usize);
@@ -197,7 +221,8 @@ impl ItemStorage {
         let page = &mut self.pages[page];
         let amount = item.amount;
         let index = page.items.iter()
-            .position(|stack| stack.archetype_id == item.archetype_id && stack.amount >= amount && amount > 0)
+            .position(|stack| stack.archetype_id == item.archetype_id && amount > 0
+                && stack.amount - page.reserved(item.archetype_id) >= amount)
             .ok_or(ItemError::ItemConflict)?;
         page.items[index].amount -= amount;
         if page.items[index].amount == 0 {
@@ -225,8 +250,10 @@ impl ItemStorage {
                 let page = staged.entry(i).or_insert_with(|| self.pages[i].clone());
                 let slot = page.items.iter().position(|v| v.archetype_id == item.archetype_id)
                     .ok_or(ItemError::ItemConflict)?;
+                let reserved = page.reserved(item.archetype_id);
                 let stack = &mut page.items[slot];
-                stack.amount = stack.amount.checked_sub(item.amount).ok_or(ItemError::ItemConflict)?;
+                stack.amount = stack.amount.checked_sub(item.amount)
+                    .filter(|&left| left >= reserved).ok_or(ItemError::ItemConflict)?;
                 if stack.amount == 0 {
                     page.items.swap_remove(slot);
                 }
@@ -264,7 +291,8 @@ impl ItemStorage {
         }
         let amount = item.amount;
         let index = self.pages[source_page_id].items.iter()
-            .position(|stack| stack.archetype_id == item.archetype_id && stack.amount >= amount && amount > 0)
+            .position(|stack| stack.archetype_id == item.archetype_id && amount > 0
+                && stack.amount - self.pages[source_page_id].reserved(item.archetype_id) >= amount)
             .ok_or(ItemError::ItemConflict)?;
         let (slot, capacity) = self.destination_space(destination_page_id, item.archetype_id);
         if item.amount == 0 || item.amount > capacity {

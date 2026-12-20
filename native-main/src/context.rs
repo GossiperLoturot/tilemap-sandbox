@@ -365,6 +365,7 @@ impl Context {
 
         // player resource
         builder.add_resource(|_| addon::PlayerResource::new());
+        addon::AutomationSystem::register(&mut builder);
 
         // player spawn resource
         builder.add_resource(|registry| addon::PlayerSpawnResource { archetype_id: registry.get("entity_player") });
@@ -412,7 +413,10 @@ impl Context {
         let context = self.context.as_mut().unwrap();
 
         let delta_secs = delta_secs as f32;
+        let before = context.dataflow.get_tick();
         context.dataflow.process(delta_secs);
+        let ticks = context.dataflow.get_tick().wrapping_sub(before);
+        addon::AutomationSystem::process(&mut context.dataflow, ticks).unwrap();
 
         // player system
         addon::PlayerSystem::process(&mut context.dataflow, delta_secs).unwrap();

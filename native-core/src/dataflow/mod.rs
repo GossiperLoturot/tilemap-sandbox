@@ -189,6 +189,14 @@ impl Dataflow {
     }
 
     #[inline]
+    pub fn use_block(&mut self, block_id: BlockId) -> Result<(), DataflowError> {
+        let kind = usize::from(self.block_field.get(block_id)?.archetype_id);
+        let handler = self.event_handlers.blocks[kind].clone();
+        handler.on_use(self, block_id);
+        Ok(())
+    }
+
+    #[inline]
     pub fn remove_block(&mut self, block_id: BlockId) -> Result<Block, DataflowError> {
         let kind = usize::from(self.block_field.get(block_id)?.archetype_id);
         let handler = self.event_handlers.blocks[kind].clone();
@@ -445,6 +453,12 @@ impl Dataflow {
     #[inline]
     pub fn transfer_item(&mut self, source: InventoryId, destination: InventoryId, item: Item) -> Result<(), DataflowError> {
         self.item_storage.transfer(source, destination, item)?;
+        Ok(())
+    }
+
+    /// Replace the quantities protected from withdrawal. An empty slice releases them.
+    pub fn set_item_reservation(&mut self, id: InventoryId, items: &[Item]) -> Result<(), DataflowError> {
+        self.item_storage.set_reservation(id, items)?;
         Ok(())
     }
 
