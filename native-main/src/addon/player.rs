@@ -46,11 +46,14 @@ impl dataflow::EventHandler<dataflow::EntityId> for PlayerEventHandler {
         }
         resource.current = Some(id);
 
-        let inventory_id = dataflow.insert_inventory(dataflow::Inventory { max_variety: 32, max_stack: 64 }).unwrap();
-        dataflow.set_entity_inventory(id, inventory_id).unwrap();
+        dataflow.insert_inventory(dataflow::Inventory {
+            owner: dataflow::InventoryOwner::Entity(id),
+            max_variety: 32,
+            max_stack: 64,
+        }).unwrap();
     }
 
-    fn on_remove(&self, dataflow: &mut dataflow::Dataflow, id: dataflow::EntityId) {
+    fn on_remove(&self, dataflow: &mut dataflow::Dataflow, _id: dataflow::EntityId) {
         let resource = dataflow.find_resources::<PlayerResource>().unwrap();
         let mut resource = resource.borrow_mut().map_err(dataflow::DataflowError::from).unwrap();
 
@@ -58,10 +61,6 @@ impl dataflow::EventHandler<dataflow::EntityId> for PlayerEventHandler {
             panic!("player is already no exist.");
         }
         resource.current = None;
-
-        if let Some(inventory_id) = dataflow.get_entity_inventory(id) {
-            dataflow.remove_inventory(inventory_id).unwrap();
-        }
     }
 
     fn on_use(&self, dataflow: &mut dataflow::Dataflow, id: dataflow::EntityId) {

@@ -83,6 +83,7 @@ pub struct BlockPage {
 #[derive(Debug)]
 pub struct BlockField {
     archetypes: Vec<BlockArchetype>,
+    broad_rect: IRect2,
 
     id_index: slab::Slab<u64>,
     pages: Vec<BlockPage>,
@@ -96,6 +97,7 @@ impl BlockField {
 
     pub fn new(info: BlockFieldInfo) -> Self {
         let mut archetypes = vec![];
+        let mut bounds = IRect2::new(IVec2::ZERO, IVec2::ZERO);
 
         assert!(info.blocks.len() <= u16::MAX as usize, "capacity overflow");
         for block in info.blocks {
@@ -116,6 +118,7 @@ impl BlockField {
             }
             broad_rect = broad_rect.maximum(block.hint_rect.trunc_over().as_irect2());
 
+            bounds = bounds.maximum(broad_rect);
             archetypes.push(BlockArchetype {
                 size: block.size,
                 collision_rect: block.collision_rect,
@@ -127,6 +130,7 @@ impl BlockField {
 
         Self {
             archetypes,
+            broad_rect: bounds,
             pages: Default::default(),
             coord_index: Default::default(),
             id_index: Default::default(),
@@ -336,7 +340,21 @@ impl BlockField {
 
     #[inline]
     pub fn find_with_collision_rect(&self, rect: Rect2) -> impl Iterator<Item = &BlockId> {
-        std::iter::empty()
+        let bounds = self.broad_rect.as_rect2();
+        let min = Self::find_page_coord(rect.min - bounds.max);
+        let max = Self::find_page_coord(rect.max - bounds.min);
+        let count = (u64::from(min.x.abs_diff(max.x)) + 1)
+            .saturating_mul(u64::from(min.y.abs_diff(max.y)) + 1);
+        let scan = usize::try_from(count).ok().is_none_or(|n| n > self.pages.len());
+        let coords = (min.y..=max.y).flat_map(move |y| (min.x..=max.x).map(move |x| ivec2(x, y)));
+        self.pages.iter().take(if scan { self.pages.len() } else { 0 })
+            .chain(coords.take(if scan { 0 } else { usize::MAX }).filter_map(|coord| self.get_page(coord).ok()))
+            .flat_map(|page| page.ids.iter().zip(&page.blocks))
+            .filter_map(move |(id, object)| {
+                let kind = &self.archetypes[usize::from(object.archetype_id)];
+                let area = kind.collision_rect(object.coord)?;
+                area.intersects(&rect).then_some(id)
+            })
     }
 
     // hint features
@@ -348,7 +366,21 @@ impl BlockField {
 
     #[inline]
     pub fn find_with_hint_rect(&self, rect: Rect2) -> impl Iterator<Item = &BlockId> {
-        std::iter::empty()
+        let bounds = self.broad_rect.as_rect2();
+        let min = Self::find_page_coord(rect.min - bounds.max);
+        let max = Self::find_page_coord(rect.max - bounds.min);
+        let count = (u64::from(min.x.abs_diff(max.x)) + 1)
+            .saturating_mul(u64::from(min.y.abs_diff(max.y)) + 1);
+        let scan = usize::try_from(count).ok().is_none_or(|n| n > self.pages.len());
+        let coords = (min.y..=max.y).flat_map(move |y| (min.x..=max.x).map(move |x| ivec2(x, y)));
+        self.pages.iter().take(if scan { self.pages.len() } else { 0 })
+            .chain(coords.take(if scan { 0 } else { usize::MAX }).filter_map(|coord| self.get_page(coord).ok()))
+            .flat_map(|page| page.ids.iter().zip(&page.blocks))
+            .filter_map(move |(id, object)| {
+                let kind = &self.archetypes[object.archetype_id as usize];
+                let area = kind.hint_rect(object.coord);
+                area.intersects(&rect).then_some(id)
+            })
     }
 }
 
@@ -596,6 +628,29 @@ mod tests {
         assert_eq!(query, None);
         let query = field.find_with_point(IVec2::new(-1, 1000)).map(|id| *id);
         assert_eq!(query, Some(id));
+    }
+
+    #[test]
+    fn search_across_pages() {
+        let mut field = BlockField::new(BlockFieldInfo {
+            blocks: vec![BlockInfo {
+                display_name: String::new(),
+                description: String::new(),
+                size: IVec2::ONE,
+                collision_rect: Some(Rect2::new(Vec2::ZERO, Vec2::ONE)),
+                hint_rect: Rect2::new(Vec2::ZERO, Vec2::splat(3.0)),
+                y_sorting: false,
+            }],
+        });
+        let id = field.insert(Block { coord: IVec2::splat(-1), ..Default::default() }).unwrap();
+        let corner = Vec2::ZERO;
+        assert!(field.find_with_collision_point(corner).copied().eq([id]));
+        assert!(field.find_with_hint_point(corner + Vec2::ONE).copied().eq([id]));
+        field.r#move(id, IVec2::splat(128)).unwrap();
+        assert!(field.find_with_collision_point(corner).next().is_none());
+        assert!(field.find_with_collision_point(Vec2::splat(128.0)).copied().eq([id]));
+        field.remove(id).unwrap();
+        assert!(field.find_with_collision_point(Vec2::splat(128.0)).next().is_none());
     }
 
     #[test]

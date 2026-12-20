@@ -304,7 +304,21 @@ impl TileField {
 
     #[inline]
     pub fn find_with_collision_rect(&self, rect: Rect2) -> impl Iterator<Item = &TileId> {
-        std::iter::empty()
+        let bounds = Rect2::new(Vec2::ZERO, Vec2::ONE);
+        let min = Self::find_page_coord(rect.min - bounds.max);
+        let max = Self::find_page_coord(rect.max - bounds.min);
+        let count = (u64::from(min.x.abs_diff(max.x)) + 1)
+            .saturating_mul(u64::from(min.y.abs_diff(max.y)) + 1);
+        let scan = usize::try_from(count).ok().is_none_or(|n| n > self.pages.len());
+        let coords = (min.y..=max.y).flat_map(move |y| (min.x..=max.x).map(move |x| ivec2(x, y)));
+        self.pages.iter().take(if scan { self.pages.len() } else { 0 })
+            .chain(coords.take(if scan { 0 } else { usize::MAX }).filter_map(|coord| self.get_page(coord).ok()))
+            .flat_map(|page| page.ids.iter().zip(&page.tiles))
+            .filter_map(move |(id, object)| {
+                let kind = &self.archetypes[usize::from(object.archetype_id)];
+                let area = kind.collision_rect(object.coord)?;
+                area.intersects(&rect).then_some(id)
+            })
     }
 }
 
@@ -501,6 +515,21 @@ mod tests {
         assert_eq!(query, None);
         let query = field.find_with_point(IVec2::new(-1, 1000)).map(|id| *id);
         assert_eq!(query, Some(id));
+    }
+
+    #[test]
+    fn search_across_pages() {
+        let mut field = make_tile_field();
+        field.archetypes[1].collision = false;
+        field.insert(Tile { coord: IVec2::ZERO, archetype_id: 1, ..Default::default() }).unwrap();
+        let id = field.insert(Tile { coord: IVec2::splat(-1), ..Default::default() }).unwrap();
+        let corner = Vec2::ZERO;
+        assert!(field.find_with_collision_point(corner).copied().eq([id]));
+        field.r#move(id, IVec2::splat(128)).unwrap();
+        assert!(field.find_with_collision_point(corner).next().is_none());
+        assert!(field.find_with_collision_point(Vec2::splat(128.0)).copied().eq([id]));
+        field.remove(id).unwrap();
+        assert!(field.find_with_collision_point(Vec2::splat(128.0)).next().is_none());
     }
 
     #[test]

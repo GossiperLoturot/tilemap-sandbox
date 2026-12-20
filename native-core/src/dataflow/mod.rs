@@ -19,6 +19,7 @@ mod time;
 // event handling
 
 pub trait EventHandler<Id> {
+    fn can_remove(&self, _dataflow: &Dataflow, _id: Id) -> bool { true }
     fn on_insert(&self, dataflow: &mut Dataflow, id: Id);
     fn on_remove(&self, dataflow: &mut Dataflow, id: Id);
     fn on_use(&self, dataflow: &mut Dataflow, id: Id);
@@ -189,9 +190,15 @@ impl Dataflow {
 
     #[inline]
     pub fn remove_block(&mut self, block_id: BlockId) -> Result<Block, DataflowError> {
+        let kind = usize::from(self.block_field.get(block_id)?.archetype_id);
+        let handler = self.event_handlers.blocks[kind].clone();
+        if !handler.can_remove(self, block_id) {
+            return Err(DataflowError::RemovalDenied);
+        }
+        if let Some(inventory_id) = self.get_block_inventory(block_id) {
+            self.remove_inventory(inventory_id)?;
+        }
         let block = self.block_field.remove(block_id)?;
-        self.item_storage.unset_block_inventory(block_id)?;
-        let handler = self.event_handlers.blocks.get(block.archetype_id as usize).unwrap().clone();
         handler.on_remove(self, block_id);
         Ok(block)
     }
@@ -286,13 +293,16 @@ impl Dataflow {
 
     #[inline]
     pub fn remove_entity(&mut self, entity_id: EntityId) -> Result<Entity, DataflowError> {
-        let entity = self.entity_field.remove(entity_id)?;
-        let handler = self.event_handlers.entities.get(entity.archetype_id as usize).unwrap().clone();
-        handler.on_remove(self, entity_id);
-        // The handler may have spawned another entity with the same ID.
-        if self.get_entity(entity_id).is_err() {
-            self.item_storage.unset_entity_inventory(entity_id)?;
+        let kind = usize::from(self.entity_field.get(entity_id)?.archetype_id);
+        let handler = self.event_handlers.entities[kind].clone();
+        if !handler.can_remove(self, entity_id) {
+            return Err(DataflowError::RemovalDenied);
         }
+        if let Some(inventory_id) = self.get_entity_inventory(entity_id) {
+            self.remove_inventory(inventory_id)?;
+        }
+        let entity = self.entity_field.remove(entity_id)?;
+        handler.on_remove(self, entity_id);
         Ok(entity)
     }
 
@@ -365,6 +375,11 @@ impl Dataflow {
 
     #[inline]
     pub fn insert_inventory(&mut self, inventory: Inventory) -> Result<InventoryId, DataflowError> {
+        match inventory.owner {
+            InventoryOwner::Global => {}
+            InventoryOwner::Block(id) => { self.get_block(id)?; }
+            InventoryOwner::Entity(id) => { self.get_entity(id)?; }
+        }
         let inventory_id = self.item_storage.insert_inventory(inventory)?;
         Ok(inventory_id)
     }
@@ -376,34 +391,8 @@ impl Dataflow {
     }
 
     #[inline]
-    pub fn set_block_inventory(&mut self, block_id: BlockId, inventory_id: InventoryId) -> Result<(), DataflowError> {
-        self.get_block(block_id)?;
-        self.item_storage.set_block_inventory(block_id, inventory_id)?;
-        Ok(())
-    }
-
-    #[inline]
-    pub fn unset_block_inventory(&mut self, block_id: BlockId) -> Result<(), DataflowError> {
-        self.item_storage.unset_block_inventory(block_id)?;
-        Ok(())
-    }
-
-    #[inline]
     pub fn get_block_inventory(&self, block_id: BlockId) -> Option<InventoryId> {
         self.item_storage.get_block_inventory(block_id)
-    }
-
-    #[inline]
-    pub fn set_entity_inventory(&mut self, entity_id: EntityId, inventory_id: InventoryId) -> Result<(), DataflowError> {
-        self.get_entity(entity_id)?;
-        self.item_storage.set_entity_inventory(entity_id, inventory_id)?;
-        Ok(())
-    }
-
-    #[inline]
-    pub fn unset_entity_inventory(&mut self, entity_id: EntityId) -> Result<(), DataflowError> {
-        self.item_storage.unset_entity_inventory(entity_id)?;
-        Ok(())
     }
 
     #[inline]
@@ -459,6 +448,11 @@ impl Dataflow {
         Ok(())
     }
 
+    pub fn apply_item_changes(&mut self, changes: &[ItemChange]) -> Result<(), DataflowError> {
+        self.item_storage.apply_changes(changes)?;
+        Ok(())
+    }
+
     // resources
 
     #[inline]
@@ -487,6 +481,7 @@ impl Dataflow {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataflowError {
+    RemovalDenied,
     TileError(TileError),
     BlockError(BlockError),
     EntityError(EntityError),
@@ -497,6 +492,7 @@ pub enum DataflowError {
 impl std::fmt::Display for DataflowError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::RemovalDenied => f.write_str("removal denied"),
             Self::TileError(e) => e.fmt(f),
             Self::BlockError(e) => e.fmt(f),
             Self::EntityError(e) => e.fmt(f),
@@ -509,6 +505,7 @@ impl std::fmt::Display for DataflowError {
 impl std::error::Error for DataflowError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::RemovalDenied => None,
             Self::TileError(e) => Some(e),
             Self::BlockError(e) => Some(e),
             Self::EntityError(e) => Some(e),
@@ -553,7 +550,7 @@ mod inventory_tests {
     use super::*;
 
     #[test]
-    fn deleting_owner_preserves_global_inventory() {
+    fn inventory_lifecycle() {
         let mut flow = Dataflow::new(DataflowInfo {
             tile_field: TileFieldInfo { tiles: vec![] },
             block_field: BlockFieldInfo { blocks: vec![BlockInfo {
@@ -581,13 +578,13 @@ mod inventory_tests {
                 entities: vec![std::rc::Rc::new(())],
             },
         });
-        let id = flow.insert_inventory(Inventory { max_stack: 8, max_variety: 1 }).unwrap();
-        flow.insert_item(id, Item { archetype_id: 0, amount: 3 }).unwrap();
+        let inventory = Inventory { owner: InventoryOwner::Global, max_stack: 8, max_variety: 1 };
+        let global = flow.insert_inventory(inventory.clone()).unwrap();
         let block = flow.insert_block(Block::default()).unwrap();
-        flow.set_block_inventory(block, id).unwrap();
-        let other = flow.insert_inventory(Inventory { max_stack: 8, max_variety: 1 }).unwrap();
         let entity = flow.insert_entity(Entity::default()).unwrap();
-        flow.set_entity_inventory(entity, other).unwrap();
+        let id = flow.insert_inventory(Inventory { owner: InventoryOwner::Block(block), ..inventory }).unwrap();
+        let other = flow.insert_inventory(Inventory { owner: InventoryOwner::Entity(entity), ..inventory }).unwrap();
+        flow.insert_item(id, Item { archetype_id: 0, amount: 3 }).unwrap();
         let stack = Item { archetype_id: 0, amount: 2 };
         flow.transfer_item(id, other, stack.clone()).unwrap();
         assert_eq!(flow.get_item_amount(id, 0).unwrap(), 1);
@@ -595,16 +592,33 @@ mod inventory_tests {
         assert_eq!(flow.get_inventory(other).unwrap().max_stack, 8);
         assert!(flow.get_item_archetype(0).is_ok());
         assert!(matches!(flow.transfer_item(id, other, stack.clone()), Err(DataflowError::ItemError(ItemError::ItemConflict))));
+        struct Deny;
+        impl EventHandler<u64> for Deny {
+            fn can_remove(&self, _: &Dataflow, _: u64) -> bool { false }
+            fn on_insert(&self, _: &mut Dataflow, _: u64) {}
+            fn on_use(&self, _: &mut Dataflow, _: u64) {}
+            fn on_remove(&self, _: &mut Dataflow, _: u64) { panic!("unexpected removal") }
+        }
+        flow.event_handlers.blocks[0] = std::rc::Rc::new(Deny);
+        flow.event_handlers.entities[0] = std::rc::Rc::new(Deny);
+        let version = flow.get_item_page(id).unwrap().version;
+        assert!(matches!(flow.remove_block(block), Err(DataflowError::RemovalDenied)));
+        assert!(matches!(flow.remove_entity(entity), Err(DataflowError::RemovalDenied)));
+        assert_eq!(flow.get_block_inventory(block), Some(id));
+        assert_eq!(flow.get_entity_inventory(entity), Some(other));
+        assert_eq!(flow.get_item_page(id).unwrap().version, version);
+        flow.event_handlers.blocks[0] = std::rc::Rc::new(());
+        flow.event_handlers.entities[0] = std::rc::Rc::new(());
         flow.remove_block(block).unwrap();
-        flow.transfer_item(other, id, stack).unwrap();
+        assert!(flow.get_inventory(id).is_err());
+        assert!(flow.insert_inventory(Inventory { owner: InventoryOwner::Block(block), ..inventory }).is_err());
+        assert_eq!(flow.get_item_amount(other, 0).unwrap(), 2);
         flow.remove_entity(entity).unwrap();
-        assert_eq!(flow.get_block_inventory(block), None);
-        assert!(flow.set_block_inventory(block, id).is_err());
-
-        let entity = flow.insert_entity(Entity::default()).unwrap();
-        flow.set_entity_inventory(entity, id).unwrap();
-        flow.remove_entity(entity).unwrap();
+        assert!(flow.get_inventory(other).is_err());
+        assert!(flow.insert_inventory(Inventory { owner: InventoryOwner::Entity(entity), ..inventory }).is_err());
+        assert_eq!(flow.insert_entity(Entity::default()).unwrap(), entity);
         assert_eq!(flow.get_entity_inventory(entity), None);
-        assert_eq!(flow.get_item_page(id).unwrap().items[0].amount, 3);
+        assert_eq!(flow.get_block_inventory(block), None);
+        assert_eq!(flow.get_inventory(global).unwrap().owner, InventoryOwner::Global);
     }
 }
