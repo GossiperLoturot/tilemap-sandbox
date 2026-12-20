@@ -12,7 +12,6 @@ pub enum PlayerState {
 
 pub struct PlayerResource {
     current: Option<dataflow::EntityId>,
-    inventory_id: Option<dataflow::InventoryId>,
     input: Option<Vec2>,
     state: PlayerState,
     move_speed: f32,
@@ -23,7 +22,6 @@ impl PlayerResource {
     pub fn new() -> Self {
         Self {
             current: Default::default(),
-            inventory_id: Default::default(),
             input: Default::default(),
             state: PlayerState::Wait,
             move_speed: 2.0,
@@ -49,10 +47,10 @@ impl dataflow::EventHandler<dataflow::EntityId> for PlayerEventHandler {
         resource.current = Some(id);
 
         let inventory_id = dataflow.insert_inventory(dataflow::Inventory { max_variety: 32, max_stack: 64 }).unwrap();
-        resource.inventory_id = Some(inventory_id);
+        dataflow.set_entity_inventory(id, inventory_id).unwrap();
     }
 
-    fn on_remove(&self, dataflow: &mut dataflow::Dataflow, _: dataflow::EntityId) {
+    fn on_remove(&self, dataflow: &mut dataflow::Dataflow, id: dataflow::EntityId) {
         let resource = dataflow.find_resources::<PlayerResource>().unwrap();
         let mut resource = resource.borrow_mut().map_err(dataflow::DataflowError::from).unwrap();
 
@@ -61,18 +59,15 @@ impl dataflow::EventHandler<dataflow::EntityId> for PlayerEventHandler {
         }
         resource.current = None;
 
-        let inventory_id = resource.inventory_id.unwrap();
-        dataflow.remove_inventory(inventory_id).unwrap();
+        if let Some(inventory_id) = dataflow.get_entity_inventory(id) {
+            dataflow.remove_inventory(inventory_id).unwrap();
+        }
     }
 
-    fn on_use(&self, dataflow: &mut dataflow::Dataflow, _: dataflow::EntityId) {
-        let resource = dataflow.find_resources::<PlayerResource>().unwrap();
-        let resource = resource.borrow().map_err(dataflow::DataflowError::from).unwrap();
-
-        if resource.current.is_none() {
-            panic!("player is already no exist.");
-        }
-        let inventory_id = resource.inventory_id.unwrap();
+    fn on_use(&self, dataflow: &mut dataflow::Dataflow, id: dataflow::EntityId) {
+        let Some(inventory_id) = dataflow.get_entity_inventory(id) else {
+            return;
+        };
 
         let callback = dataflow.find_resources::<CallbackResource>().unwrap();
         let callback = callback.borrow().map_err(dataflow::DataflowError::from).unwrap();
@@ -198,5 +193,46 @@ impl std::error::Error for PlayerError {
 impl From<dataflow::DataflowError> for PlayerError {
     fn from(e: dataflow::DataflowError) -> Self {
         Self::DataflowError(e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PlayerEventHandler, PlayerResource};
+    use native_core::{dataflow::*, Rect2, Vec2};
+
+    #[test]
+    fn player_inventory_on_respawn() {
+        let mut flow = Dataflow::new(DataflowInfo {
+            tile_field: TileFieldInfo { tiles: vec![] },
+            block_field: BlockFieldInfo { blocks: vec![] },
+            entity_field: EntityFieldInfo { entities: vec![EntityInfo {
+                display_name: String::new(),
+                description: String::new(),
+                hint_rect: Rect2::new(Vec2::ZERO, Vec2::ONE),
+                collision_rect: None,
+                y_sorting: false,
+            }] },
+            item_storage: ItemStorageInfo { items: vec![ItemInfo {
+                display_name: String::new(),
+                description: String::new(),
+            }] },
+            event_handlers: EventHandlers {
+                tiles: vec![],
+                blocks: vec![],
+                entities: vec![std::rc::Rc::new(PlayerEventHandler)],
+            },
+        });
+        flow.insert_resources(PlayerResource::new()).unwrap();
+
+        let player = flow.insert_entity(Entity::default()).unwrap();
+        let inventory_id = flow.get_entity_inventory(player).unwrap();
+        flow.insert_item(inventory_id, Item { archetype_id: 0, amount: 3 }).unwrap();
+        flow.remove_entity(player).unwrap();
+        assert!(flow.get_inventory(inventory_id).is_err());
+
+        let player = flow.insert_entity(Entity::default()).unwrap();
+        let inventory_id = flow.get_entity_inventory(player).unwrap();
+        assert_eq!(flow.get_item_amount(inventory_id, 0).unwrap(), 0);
     }
 }

@@ -190,6 +190,7 @@ impl Dataflow {
     #[inline]
     pub fn remove_block(&mut self, block_id: BlockId) -> Result<Block, DataflowError> {
         let block = self.block_field.remove(block_id)?;
+        self.item_storage.unset_block_inventory(block_id)?;
         let handler = self.event_handlers.blocks.get(block.archetype_id as usize).unwrap().clone();
         handler.on_remove(self, block_id);
         Ok(block)
@@ -288,6 +289,10 @@ impl Dataflow {
         let entity = self.entity_field.remove(entity_id)?;
         let handler = self.event_handlers.entities.get(entity.archetype_id as usize).unwrap().clone();
         handler.on_remove(self, entity_id);
+        // The handler may have spawned another entity with the same ID.
+        if self.get_entity(entity_id).is_err() {
+            self.item_storage.unset_entity_inventory(entity_id)?;
+        }
         Ok(entity)
     }
 
@@ -368,6 +373,90 @@ impl Dataflow {
     pub fn remove_inventory(&mut self, inventory_id: InventoryId) -> Result<Inventory, DataflowError> {
         let inventory = self.item_storage.remove_inventory(inventory_id)?;
         Ok(inventory)
+    }
+
+    #[inline]
+    pub fn set_block_inventory(&mut self, block_id: BlockId, inventory_id: InventoryId) -> Result<(), DataflowError> {
+        self.get_block(block_id)?;
+        self.item_storage.set_block_inventory(block_id, inventory_id)?;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn unset_block_inventory(&mut self, block_id: BlockId) -> Result<(), DataflowError> {
+        self.item_storage.unset_block_inventory(block_id)?;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn get_block_inventory(&self, block_id: BlockId) -> Option<InventoryId> {
+        self.item_storage.get_block_inventory(block_id)
+    }
+
+    #[inline]
+    pub fn set_entity_inventory(&mut self, entity_id: EntityId, inventory_id: InventoryId) -> Result<(), DataflowError> {
+        self.get_entity(entity_id)?;
+        self.item_storage.set_entity_inventory(entity_id, inventory_id)?;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn unset_entity_inventory(&mut self, entity_id: EntityId) -> Result<(), DataflowError> {
+        self.item_storage.unset_entity_inventory(entity_id)?;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn get_entity_inventory(&self, entity_id: EntityId) -> Option<InventoryId> {
+        self.item_storage.get_entity_inventory(entity_id)
+    }
+
+    #[inline]
+    pub fn get_inventory(&self, inventory_id: InventoryId) -> Result<&Inventory, DataflowError> {
+        let inventory = self.item_storage.get_inventory(inventory_id)?;
+        Ok(inventory)
+    }
+
+    #[inline]
+    pub fn get_item_page(&self, inventory_id: InventoryId) -> Result<&ItemPage, DataflowError> {
+        let page = self.item_storage.get_page(inventory_id)?;
+        Ok(page)
+    }
+
+    #[inline]
+    pub fn get_item_archetype(&self, archetype_id: u16) -> Result<&ItemArchetype, DataflowError> {
+        let archetype = self.item_storage.get_archetype(archetype_id)?;
+        Ok(archetype)
+    }
+
+    #[inline]
+    pub fn get_item_amount(&self, inventory_id: InventoryId, archetype_id: u16) -> Result<u32, DataflowError> {
+        let amount = self.item_storage.get_amount(inventory_id, archetype_id)?;
+        Ok(amount)
+    }
+
+    #[inline]
+    pub fn get_item_capacity(&self, inventory_id: InventoryId, archetype_id: u16) -> Result<u32, DataflowError> {
+        let capacity = self.item_storage.get_capacity(inventory_id, archetype_id)?;
+        Ok(capacity)
+    }
+
+    #[inline]
+    pub fn insert_item(&mut self, inventory_id: InventoryId, item: Item) -> Result<(), DataflowError> {
+        self.item_storage.insert(inventory_id, item)?;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn remove_item(&mut self, inventory_id: InventoryId, item: Item) -> Result<(), DataflowError> {
+        self.item_storage.remove(inventory_id, item)?;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn transfer_item(&mut self, source: InventoryId, destination: InventoryId, item: Item) -> Result<(), DataflowError> {
+        self.item_storage.transfer(source, destination, item)?;
+        Ok(())
     }
 
     // resources
@@ -456,5 +545,66 @@ impl From<ItemError> for DataflowError {
 impl From<ResourceError> for DataflowError {
     fn from(e: ResourceError) -> Self {
         Self::ResourceError(e)
+    }
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::*;
+
+    #[test]
+    fn deleting_owner_preserves_global_inventory() {
+        let mut flow = Dataflow::new(DataflowInfo {
+            tile_field: TileFieldInfo { tiles: vec![] },
+            block_field: BlockFieldInfo { blocks: vec![BlockInfo {
+                display_name: String::new(),
+                description: String::new(),
+                size: IVec2::ONE,
+                hint_rect: Rect2::new(Vec2::ZERO, Vec2::ONE),
+                collision_rect: None,
+                y_sorting: false,
+            }] },
+            entity_field: EntityFieldInfo { entities: vec![EntityInfo {
+                display_name: String::new(),
+                description: String::new(),
+                hint_rect: Rect2::new(Vec2::ZERO, Vec2::ONE),
+                collision_rect: None,
+                y_sorting: false,
+            }] },
+            item_storage: ItemStorageInfo { items: vec![ItemInfo {
+                display_name: String::new(),
+                description: String::new(),
+            }] },
+            event_handlers: EventHandlers {
+                tiles: vec![],
+                blocks: vec![std::rc::Rc::new(())],
+                entities: vec![std::rc::Rc::new(())],
+            },
+        });
+        let id = flow.insert_inventory(Inventory { max_stack: 8, max_variety: 1 }).unwrap();
+        flow.insert_item(id, Item { archetype_id: 0, amount: 3 }).unwrap();
+        let block = flow.insert_block(Block::default()).unwrap();
+        flow.set_block_inventory(block, id).unwrap();
+        let other = flow.insert_inventory(Inventory { max_stack: 8, max_variety: 1 }).unwrap();
+        let entity = flow.insert_entity(Entity::default()).unwrap();
+        flow.set_entity_inventory(entity, other).unwrap();
+        let stack = Item { archetype_id: 0, amount: 2 };
+        flow.transfer_item(id, other, stack.clone()).unwrap();
+        assert_eq!(flow.get_item_amount(id, 0).unwrap(), 1);
+        assert_eq!(flow.get_item_capacity(other, 0).unwrap(), 6);
+        assert_eq!(flow.get_inventory(other).unwrap().max_stack, 8);
+        assert!(flow.get_item_archetype(0).is_ok());
+        assert!(matches!(flow.transfer_item(id, other, stack.clone()), Err(DataflowError::ItemError(ItemError::ItemConflict))));
+        flow.remove_block(block).unwrap();
+        flow.transfer_item(other, id, stack).unwrap();
+        flow.remove_entity(entity).unwrap();
+        assert_eq!(flow.get_block_inventory(block), None);
+        assert!(flow.set_block_inventory(block, id).is_err());
+
+        let entity = flow.insert_entity(Entity::default()).unwrap();
+        flow.set_entity_inventory(entity, id).unwrap();
+        flow.remove_entity(entity).unwrap();
+        assert_eq!(flow.get_entity_inventory(entity), None);
+        assert_eq!(flow.get_item_page(id).unwrap().items[0].amount, 3);
     }
 }
