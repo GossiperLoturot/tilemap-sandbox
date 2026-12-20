@@ -7,8 +7,8 @@ pub enum InventoryOwner {
     /// Global inventory with no associated block or entity.
     #[default]
     Global,
-    Block(BlockId),
-    Entity(EntityId),
+    Block(BlockId, u16),
+    Entity(EntityId, u16),
 }
 
 #[derive(Debug, Clone)]
@@ -53,13 +53,6 @@ pub struct ItemPage {
     pub version: u64,
     pub id: InventoryId,
     pub items: Vec<Item>,
-    reserved: Vec<Item>,
-}
-
-impl ItemPage {
-    fn reserved(&self, kind: u16) -> u32 {
-        self.reserved.iter().find(|v| v.archetype_id == kind).map_or(0, |v| v.amount)
-    }
 }
 
 #[derive(Debug)]
@@ -109,7 +102,6 @@ impl ItemStorage {
             version: Default::default(),
             id: inventory_id,
             items: Default::default(),
-            reserved: Vec::new(),
         });
         self.inventories.push(inventory);
         self.id_index.insert(page_id);
@@ -117,23 +109,16 @@ impl ItemStorage {
         Ok(inventory_id)
     }
 
-    pub fn set_reservation(&mut self, id: InventoryId, items: &[Item]) -> Result<(), ItemError> {
-        let index = self.page_index(id)?;
-        for (i, item) in items.iter().enumerate() {
-            if item.amount == 0 || items[..i].iter().any(|v| v.archetype_id == item.archetype_id)
-                || self.get_amount(id, item.archetype_id)? < item.amount {
-                return Err(ItemError::ItemConflict);
-            }
+    pub(super) fn remove_owned(&mut self, matches: impl Fn(InventoryOwner) -> bool) -> Result<(), ItemError> {
+        let ids: Vec<_> = self.owner_index.iter()
+            .filter_map(|(&owner, &id)| matches(owner).then_some(id)).collect();
+        for id in ids {
+            self.remove_inventory(id)?;
         }
-        self.pages[index].reserved.clear();
-        self.pages[index].reserved.extend_from_slice(items);
         Ok(())
     }
 
     pub fn remove_inventory(&mut self, inventory_id: InventoryId) -> Result<Inventory, ItemError> {
-        if !self.pages[self.page_index(inventory_id)?].reserved.is_empty() {
-            return Err(ItemError::InventoryConflict);
-        }
         let page_id = self.id_index.try_remove(usize::try_from(inventory_id).map_err(|_| ItemError::InventoryNotFound)?).ok_or(ItemError::InventoryNotFound)?;
 
         let _ = self.pages.swap_remove(page_id as usize);
@@ -158,12 +143,12 @@ impl ItemStorage {
         Ok(inventory)
     }
 
-    pub fn get_block_inventory(&self, block: BlockId) -> Option<InventoryId> {
-        self.owner_index.get(&InventoryOwner::Block(block)).copied()
+    pub fn get_block_inventory(&self, block: BlockId, slot: u16) -> Option<InventoryId> {
+        self.owner_index.get(&InventoryOwner::Block(block, slot)).copied()
     }
 
-    pub fn get_entity_inventory(&self, entity: EntityId) -> Option<InventoryId> {
-        self.owner_index.get(&InventoryOwner::Entity(entity)).copied()
+    pub fn get_entity_inventory(&self, entity: EntityId, slot: u16) -> Option<InventoryId> {
+        self.owner_index.get(&InventoryOwner::Entity(entity, slot)).copied()
     }
 
     // item
@@ -221,8 +206,7 @@ impl ItemStorage {
         let page = &mut self.pages[page];
         let amount = item.amount;
         let index = page.items.iter()
-            .position(|stack| stack.archetype_id == item.archetype_id && amount > 0
-                && stack.amount - page.reserved(item.archetype_id) >= amount)
+            .position(|stack| stack.archetype_id == item.archetype_id && stack.amount >= amount && amount > 0)
             .ok_or(ItemError::ItemConflict)?;
         page.items[index].amount -= amount;
         if page.items[index].amount == 0 {
@@ -250,10 +234,8 @@ impl ItemStorage {
                 let page = staged.entry(i).or_insert_with(|| self.pages[i].clone());
                 let slot = page.items.iter().position(|v| v.archetype_id == item.archetype_id)
                     .ok_or(ItemError::ItemConflict)?;
-                let reserved = page.reserved(item.archetype_id);
                 let stack = &mut page.items[slot];
-                stack.amount = stack.amount.checked_sub(item.amount)
-                    .filter(|&left| left >= reserved).ok_or(ItemError::ItemConflict)?;
+                stack.amount = stack.amount.checked_sub(item.amount).ok_or(ItemError::ItemConflict)?;
                 if stack.amount == 0 {
                     page.items.swap_remove(slot);
                 }
@@ -291,8 +273,7 @@ impl ItemStorage {
         }
         let amount = item.amount;
         let index = self.pages[source_page_id].items.iter()
-            .position(|stack| stack.archetype_id == item.archetype_id && amount > 0
-                && stack.amount - self.pages[source_page_id].reserved(item.archetype_id) >= amount)
+            .position(|stack| stack.archetype_id == item.archetype_id && stack.amount >= amount && amount > 0)
             .ok_or(ItemError::ItemConflict)?;
         let (slot, capacity) = self.destination_space(destination_page_id, item.archetype_id);
         if item.amount == 0 || item.amount > capacity {
@@ -495,20 +476,20 @@ mod tests {
     #[test]
     fn inventory_ownership() {
         let mut storage = ItemStorage::new(ItemStorageInfo { items: vec![] });
-        let block = Inventory { owner: InventoryOwner::Block(1), ..Default::default() };
-        let entity = Inventory { owner: InventoryOwner::Entity(1), ..Default::default() };
+        let block = Inventory { owner: InventoryOwner::Block(1, 0), ..Default::default() };
+        let entity = Inventory { owner: InventoryOwner::Entity(1, 0), ..Default::default() };
         let a = storage.insert_inventory(block.clone()).unwrap();
         let b = storage.insert_inventory(entity.clone()).unwrap();
         assert_eq!(storage.insert_inventory(block), Err(ItemError::InventoryConflict));
         assert_eq!(storage.insert_inventory(entity), Err(ItemError::InventoryConflict));
         assert_eq!(storage.pages.len(), 2);
-        assert_eq!(storage.get_block_inventory(1), Some(a));
-        assert_eq!(storage.get_entity_inventory(1), Some(b));
+        assert_eq!(storage.get_block_inventory(1, 0), Some(a));
+        assert_eq!(storage.get_entity_inventory(1, 0), Some(b));
         storage.remove_inventory(a).unwrap();
-        assert_eq!(storage.get_block_inventory(1), None);
-        assert_eq!(storage.get_inventory(b).unwrap().owner, InventoryOwner::Entity(1));
+        assert_eq!(storage.get_block_inventory(1, 0), None);
+        assert_eq!(storage.get_inventory(b).unwrap().owner, InventoryOwner::Entity(1, 0));
         storage.remove_inventory(b).unwrap();
-        assert_eq!(storage.get_entity_inventory(1), None);
+        assert_eq!(storage.get_entity_inventory(1, 0), None);
         let reused = storage.insert_inventory(Inventory::default()).unwrap();
         assert_eq!(reused, b);
         assert!(storage.owner_index.is_empty());

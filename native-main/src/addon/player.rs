@@ -47,7 +47,7 @@ impl dataflow::EventHandler<dataflow::EntityId> for PlayerEventHandler {
         resource.current = Some(id);
 
         dataflow.insert_inventory(dataflow::Inventory {
-            owner: dataflow::InventoryOwner::Entity(id),
+            owner: dataflow::InventoryOwner::Entity(id, 0),
             max_variety: 32,
             max_stack: 64,
         }).unwrap();
@@ -64,7 +64,7 @@ impl dataflow::EventHandler<dataflow::EntityId> for PlayerEventHandler {
     }
 
     fn on_use(&self, dataflow: &mut dataflow::Dataflow, id: dataflow::EntityId) {
-        let Some(inventory_id) = dataflow.get_entity_inventory(id) else {
+        let Some(inventory_id) = dataflow.get_entity_inventory(id, 0) else {
             return;
         };
 
@@ -225,13 +225,13 @@ mod tests {
         flow.insert_resources(PlayerResource::new()).unwrap();
 
         let player = flow.insert_entity(Entity::default()).unwrap();
-        let inventory_id = flow.get_entity_inventory(player).unwrap();
+        let inventory_id = flow.get_entity_inventory(player, 0).unwrap();
         flow.insert_item(inventory_id, Item { archetype_id: 0, amount: 3 }).unwrap();
         flow.remove_entity(player).unwrap();
         assert!(flow.get_inventory(inventory_id).is_err());
 
         let player = flow.insert_entity(Entity::default()).unwrap();
-        let inventory_id = flow.get_entity_inventory(player).unwrap();
+        let inventory_id = flow.get_entity_inventory(player, 0).unwrap();
         assert_eq!(flow.get_item_amount(inventory_id, 0).unwrap(), 0);
     }
 }

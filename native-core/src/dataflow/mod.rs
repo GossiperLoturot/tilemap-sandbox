@@ -203,9 +203,7 @@ impl Dataflow {
         if !handler.can_remove(self, block_id) {
             return Err(DataflowError::RemovalDenied);
         }
-        if let Some(inventory_id) = self.get_block_inventory(block_id) {
-            self.remove_inventory(inventory_id)?;
-        }
+        self.item_storage.remove_owned(|owner| matches!(owner, InventoryOwner::Block(id, _) if id == block_id))?;
         let block = self.block_field.remove(block_id)?;
         handler.on_remove(self, block_id);
         Ok(block)
@@ -306,9 +304,7 @@ impl Dataflow {
         if !handler.can_remove(self, entity_id) {
             return Err(DataflowError::RemovalDenied);
         }
-        if let Some(inventory_id) = self.get_entity_inventory(entity_id) {
-            self.remove_inventory(inventory_id)?;
-        }
+        self.item_storage.remove_owned(|owner| matches!(owner, InventoryOwner::Entity(id, _) if id == entity_id))?;
         let entity = self.entity_field.remove(entity_id)?;
         handler.on_remove(self, entity_id);
         Ok(entity)
@@ -385,8 +381,8 @@ impl Dataflow {
     pub fn insert_inventory(&mut self, inventory: Inventory) -> Result<InventoryId, DataflowError> {
         match inventory.owner {
             InventoryOwner::Global => {}
-            InventoryOwner::Block(id) => { self.get_block(id)?; }
-            InventoryOwner::Entity(id) => { self.get_entity(id)?; }
+            InventoryOwner::Block(id, _) => { self.get_block(id)?; }
+            InventoryOwner::Entity(id, _) => { self.get_entity(id)?; }
         }
         let inventory_id = self.item_storage.insert_inventory(inventory)?;
         Ok(inventory_id)
@@ -394,18 +390,21 @@ impl Dataflow {
 
     #[inline]
     pub fn remove_inventory(&mut self, inventory_id: InventoryId) -> Result<Inventory, DataflowError> {
+        if self.get_inventory(inventory_id)?.owner != InventoryOwner::Global {
+            return Err(ItemError::InventoryConflict.into());
+        }
         let inventory = self.item_storage.remove_inventory(inventory_id)?;
         Ok(inventory)
     }
 
     #[inline]
-    pub fn get_block_inventory(&self, block_id: BlockId) -> Option<InventoryId> {
-        self.item_storage.get_block_inventory(block_id)
+    pub fn get_block_inventory(&self, block_id: BlockId, slot: u16) -> Option<InventoryId> {
+        self.item_storage.get_block_inventory(block_id, slot)
     }
 
     #[inline]
-    pub fn get_entity_inventory(&self, entity_id: EntityId) -> Option<InventoryId> {
-        self.item_storage.get_entity_inventory(entity_id)
+    pub fn get_entity_inventory(&self, entity_id: EntityId, slot: u16) -> Option<InventoryId> {
+        self.item_storage.get_entity_inventory(entity_id, slot)
     }
 
     #[inline]
@@ -453,12 +452,6 @@ impl Dataflow {
     #[inline]
     pub fn transfer_item(&mut self, source: InventoryId, destination: InventoryId, item: Item) -> Result<(), DataflowError> {
         self.item_storage.transfer(source, destination, item)?;
-        Ok(())
-    }
-
-    /// Replace the quantities protected from withdrawal. An empty slice releases them.
-    pub fn set_item_reservation(&mut self, id: InventoryId, items: &[Item]) -> Result<(), DataflowError> {
-        self.item_storage.set_reservation(id, items)?;
         Ok(())
     }
 
@@ -596,8 +589,11 @@ mod inventory_tests {
         let global = flow.insert_inventory(inventory.clone()).unwrap();
         let block = flow.insert_block(Block::default()).unwrap();
         let entity = flow.insert_entity(Entity::default()).unwrap();
-        let id = flow.insert_inventory(Inventory { owner: InventoryOwner::Block(block), ..inventory }).unwrap();
-        let other = flow.insert_inventory(Inventory { owner: InventoryOwner::Entity(entity), ..inventory }).unwrap();
+        let id = flow.insert_inventory(Inventory { owner: InventoryOwner::Block(block, 0), ..inventory }).unwrap();
+        let other = flow.insert_inventory(Inventory { owner: InventoryOwner::Entity(entity, 0), ..inventory }).unwrap();
+        let extra = flow.insert_inventory(Inventory { owner: InventoryOwner::Block(block, 9), ..inventory }).unwrap();
+        let bag = flow.insert_inventory(Inventory { owner: InventoryOwner::Entity(entity, 9), ..inventory }).unwrap();
+        assert!(flow.remove_inventory(extra).is_err());
         flow.insert_item(id, Item { archetype_id: 0, amount: 3 }).unwrap();
         let stack = Item { archetype_id: 0, amount: 2 };
         flow.transfer_item(id, other, stack.clone()).unwrap();
@@ -618,21 +614,25 @@ mod inventory_tests {
         let version = flow.get_item_page(id).unwrap().version;
         assert!(matches!(flow.remove_block(block), Err(DataflowError::RemovalDenied)));
         assert!(matches!(flow.remove_entity(entity), Err(DataflowError::RemovalDenied)));
-        assert_eq!(flow.get_block_inventory(block), Some(id));
-        assert_eq!(flow.get_entity_inventory(entity), Some(other));
+        assert_eq!(flow.get_block_inventory(block, 0), Some(id));
+        assert_eq!(flow.get_entity_inventory(entity, 0), Some(other));
         assert_eq!(flow.get_item_page(id).unwrap().version, version);
+        assert_eq!(flow.get_block_inventory(block, 9), Some(extra));
+        assert_eq!(flow.get_entity_inventory(entity, 9), Some(bag));
         flow.event_handlers.blocks[0] = std::rc::Rc::new(());
         flow.event_handlers.entities[0] = std::rc::Rc::new(());
         flow.remove_block(block).unwrap();
         assert!(flow.get_inventory(id).is_err());
-        assert!(flow.insert_inventory(Inventory { owner: InventoryOwner::Block(block), ..inventory }).is_err());
+        assert!(flow.insert_inventory(Inventory { owner: InventoryOwner::Block(block, 0), ..inventory }).is_err());
         assert_eq!(flow.get_item_amount(other, 0).unwrap(), 2);
         flow.remove_entity(entity).unwrap();
+        assert!(flow.get_inventory(extra).is_err());
+        assert!(flow.get_inventory(bag).is_err());
         assert!(flow.get_inventory(other).is_err());
-        assert!(flow.insert_inventory(Inventory { owner: InventoryOwner::Entity(entity), ..inventory }).is_err());
+        assert!(flow.insert_inventory(Inventory { owner: InventoryOwner::Entity(entity, 0), ..inventory }).is_err());
         assert_eq!(flow.insert_entity(Entity::default()).unwrap(), entity);
-        assert_eq!(flow.get_entity_inventory(entity), None);
-        assert_eq!(flow.get_block_inventory(block), None);
+        assert_eq!(flow.get_entity_inventory(entity, 0), None);
+        assert_eq!(flow.get_block_inventory(block, 0), None);
         assert_eq!(flow.get_inventory(global).unwrap().owner, InventoryOwner::Global);
     }
 }
