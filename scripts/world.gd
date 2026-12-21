@@ -13,6 +13,13 @@ func _enter_tree() -> void:
 	Context.spawn_player()
 
 
+func _ready() -> void:
+	var controls = preload("res://scripts/automation.gd").new()
+	controls.camera = $Camera3D
+	$"../UI".mouse_filter = Control.MOUSE_FILTER_IGNORE
+	$"../UI".add_child(controls)
+
+
 func _process(delta: float) -> void:
 	_logic_process(delta)
 	_draw_process()

@@ -18,9 +18,9 @@ func _process(delta) -> void:
 
 	var location = Vector2()
 
-	if Input.is_action_just_released("scroll_up"):
+	if not get_viewport().gui_get_hovered_control() and Input.is_action_just_released("scroll_up"):
 		_scroll = clamp(_scroll - 0.25, log(16.0), log(512.0))
-	if Input.is_action_just_released("scroll_down"):
+	if not get_viewport().gui_get_hovered_control() and Input.is_action_just_released("scroll_down"):
 		_scroll = clamp(_scroll + 0.25, log(16.0), log(512.0))
 	_interpolated_scroll = lerp(_interpolated_scroll, _scroll, delta * 10.0)
 	camera.size = exp(_interpolated_scroll)

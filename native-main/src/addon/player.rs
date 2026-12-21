@@ -11,7 +11,7 @@ pub enum PlayerState {
 }
 
 pub struct PlayerResource {
-    current: Option<dataflow::EntityId>,
+    pub(super) current: Option<dataflow::EntityId>,
     input: Option<Vec2>,
     state: PlayerState,
     move_speed: f32,

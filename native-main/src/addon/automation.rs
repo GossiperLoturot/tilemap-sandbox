@@ -1,3 +1,4 @@
+pub mod client;
 use ahash::AHashMap;
 use native_core::dataflow::{
     BlockId, Dataflow, DataflowError, EventHandler, Inventory, InventoryOwner, Item, ItemChange, ItemError, Resource,
@@ -105,9 +106,11 @@ impl AutomationInfo {
 struct AutomationState {
     elapsed: u32,
     stopped: bool,
+    draining: bool,
 }
 
 struct AutomationResource {
+    catalog: Vec<(u16, &'static str)>,
     definitions: AHashMap<u16, AutomationInfo>,
     states: AHashMap<BlockId, AutomationState>,
     names: AHashMap<u16, &'static str>,
@@ -163,6 +166,7 @@ impl AutomationResource {
         );
         Self {
             definitions,
+            catalog: BLOCKS.iter().map(|&(key,title,_)| (registry.get(key),title)).collect(),
             states: AHashMap::new(),
             names: ITEMS.iter().map(|&(name, _)| (registry.get(name), name)).collect(),
         }
@@ -265,12 +269,13 @@ impl AutomationSystem {
             }
         }
         order.sort_unstable_by_key(|(coord, ..)| (coord.x, coord.y));
-        let AutomationResource { definitions, states, names } = &mut *resource;
+        let AutomationResource { definitions, states, names, .. } = &mut *resource;
         let mut changes = Vec::new();
         for _ in 0..ticks {
             for &(_, id, kind, output) in &order {
                 let Some(recipe) = &definitions[&kind].process else { continue };
                 let state = states.get_mut(&id).unwrap();
+                if state.draining && state.elapsed == 0 { continue; }
                 let processing = flow.get_block_inventory(id, PROCESSING);
                 if state.elapsed == 0 && !recipe.take.is_empty() {
                     let source = flow.get_block_inventory(id, INPUT).unwrap();
@@ -309,12 +314,13 @@ impl AutomationSystem {
             // Each matched input edge has exactly one neighbor. Reserve its slots
             // locally; no page is mutated until the entire transport plan is ready.
             changes.clear();
-            for &(coord, _, kind, source) in &order {
+            for &(coord, id, kind, source) in &order {
+                if states[&id].draining { continue; }
                 let info = &definitions[&kind];
                 let Some(output) = info.output else { continue };
                 let (_, neighbor) = output.cells(coord, flow.get_block_archetype(kind)?.size);
                 let Some(&target) = flow.find_block_with_point(neighbor) else { continue };
-                if states.get(&target).is_none_or(|state| state.stopped) {
+                if states.get(&target).is_none_or(|state| state.stopped || state.draining) {
                     continue;
                 }
                 let block = flow.get_block(target)?;
@@ -376,7 +382,7 @@ mod tests {
     };
     use std::rc::Rc;
 
-    fn world(size: IVec2, configure: impl FnOnce(&mut AutomationResource)) -> Dataflow {
+    pub(super) fn world(size: IVec2, configure: impl FnOnce(&mut AutomationResource)) -> Dataflow {
         let mut registry = core::Registry::new();
         for (i, (key, ..)) in BLOCKS.iter().enumerate() {
             registry.set(key.to_string(), i as u16);
