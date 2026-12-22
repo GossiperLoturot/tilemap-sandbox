@@ -14,24 +14,24 @@ pub struct Context {
 impl Context {
     #[func]
     fn get_player_location(&self) -> Vector2 {
-        self.context.as_ref().and_then(|c| addon::content::location(&c.dataflow))
+        self.context.as_ref().and_then(|c| addon::PlayerSystem::location(&c.dataflow))
             .map_or(Vector2::ZERO, |p| Vector2::new(p.x, p.y))
     }
 
     #[func]
     fn inspect_target(&self, mode: i32, position: Vector2) -> VarDictionary {
-        self.context.as_ref().map(|c| addon::content::inspect(&c.dataflow, mode, Vec2::new(position.x, position.y))).unwrap_or_default()
+        self.context.as_ref().map(|c| addon::SelectionSystem::inspect(&c.dataflow, mode, Vec2::new(position.x, position.y))).unwrap_or_default()
     }
 
     #[func]
     fn break_target(&mut self, mode: i32, position: Vector2) -> GString {
         let Some(c) = self.context.as_mut() else { return "未初期化".into() };
-        addon::content::harvest(&mut c.dataflow, mode, Vec2::new(position.x, position.y)).into()
+        addon::BreakableSystem::harvest(&mut c.dataflow, mode, Vec2::new(position.x, position.y)).into()
     }
 
     #[func]
     fn get_item_catalog(&self) -> VarDictionary {
-        self.context.as_ref().map(|c| addon::content::catalog(&c.dataflow)).unwrap_or_default()
+        self.context.as_ref().map(|c| addon::inventory::catalog(&c.dataflow)).unwrap_or_default()
     }
 
     #[func]
@@ -456,7 +456,10 @@ impl Context {
         builder.add_resource(|_| addon::PlayerResource::new());
         addon::inventory::register(&mut builder);
         addon::AutomationSystem::register(&mut builder);
-        addon::content::register(&mut builder);
+        addon::SelectionSystem::register(&mut builder);
+        addon::BreakableSystem::register(&mut builder);
+        addon::ItemEntitySystem::register(&mut builder);
+        addon::ParticleSystem::register(&mut builder);
 
         // player spawn resource
         builder.add_resource(|registry| addon::PlayerSpawnResource { archetype_id: registry.get("entity_player") });
@@ -501,7 +504,8 @@ impl Context {
 
         // player system
         addon::PlayerSystem::process(&mut context.dataflow, delta_secs).unwrap();
-        addon::content::process(&mut context.dataflow, delta_secs);
+        addon::ParticleSystem::process(&mut context.dataflow, delta_secs);
+        addon::ItemEntitySystem::process(&mut context.dataflow, delta_secs);
         // animal system
         addon::AnimalSystem::process(&mut context.dataflow, delta_secs).unwrap();
     }

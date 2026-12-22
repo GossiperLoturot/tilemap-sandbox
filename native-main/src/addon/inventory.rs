@@ -1,8 +1,8 @@
-use super::PlayerResource;
-use godot::prelude::{VarArray, vdict};
+use super::PlayerSystem;
+use godot::prelude::{VarArray, VarDictionary, vdict};
 use native_core::{
     ContextBuilder, ItemInfo,
-    dataflow::{Dataflow, InventoryId, Item},
+    dataflow::{Dataflow, InventoryId, Item, Resource},
 };
 
 // Registry key, title, icon and description share the same registration order.
@@ -25,6 +25,11 @@ pub(super) const ITEMS: [(&str, &str, &str, &str); 6] = [
     ("item_wood", "木材", "wood", "オークの木から採集"),
 ];
 
+struct InventoryResource {
+    ids: [u16; ITEMS.len()],
+}
+impl Resource for InventoryResource {}
+
 pub fn register(builder: &mut ContextBuilder) {
     for (name, title, _, description) in ITEMS {
         builder.add_item(name.into(), move |_| ItemInfo {
@@ -32,12 +37,27 @@ pub fn register(builder: &mut ContextBuilder) {
             description: description.into(),
         });
     }
+    builder.add_resource(|reg| InventoryResource {
+        ids: ITEMS.map(|(key, ..)| reg.get(key)),
+    });
 }
 
-pub(crate) fn player(f: &Dataflow) -> Option<InventoryId> {
-    let cell = f.find_resources::<PlayerResource>().ok()?;
-    let id = cell.borrow().ok()?.current?;
-    f.get_entity_inventory(id, 0)
+pub fn catalog(f: &Dataflow) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    let ids = f
+        .find_resources::<InventoryResource>()
+        .unwrap()
+        .borrow()
+        .unwrap()
+        .ids;
+    for (id, (_, title, icon, description)) in ids.into_iter().zip(ITEMS) {
+        let path = format!("res://images/{}.webp", icon);
+        result.set(
+            id,
+            &vdict! {"title"=>title,"image"=>path.as_str(),"description"=>description},
+        );
+    }
+    result
 }
 
 pub(crate) fn items(f: &Dataflow, id: InventoryId) -> VarArray {
@@ -55,7 +75,9 @@ pub(crate) fn items(f: &Dataflow, id: InventoryId) -> VarArray {
 }
 
 pub fn player_items(f: &Dataflow) -> VarArray {
-    player(f).map(|id| items(f, id)).unwrap_or_default()
+    PlayerSystem::inventory(f)
+        .map(|id| items(f, id))
+        .unwrap_or_default()
 }
 
 pub fn transfer(

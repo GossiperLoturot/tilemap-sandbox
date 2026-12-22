@@ -9,7 +9,7 @@ pub enum PlayerState {
 }
 
 pub struct PlayerResource {
-    pub(super) current: Option<dataflow::EntityId>,
+    current: Option<dataflow::EntityId>,
     input: Option<Vec2>,
     state: PlayerState,
     move_speed: f32,
@@ -67,6 +67,18 @@ impl dataflow::EventHandler<dataflow::EntityId> for PlayerEventHandler {
 pub struct PlayerSystem;
 
 impl PlayerSystem {
+    pub fn current(flow: &dataflow::Dataflow) -> Option<dataflow::EntityId> {
+        flow.find_resources::<PlayerResource>().ok()?.borrow().ok()?.current
+    }
+
+    pub fn location(flow: &dataflow::Dataflow) -> Option<Vec2> {
+        Some(flow.get_entity(Self::current(flow)?).ok()?.coord)
+    }
+
+    pub fn inventory(flow: &dataflow::Dataflow) -> Option<dataflow::InventoryId> {
+        flow.get_entity_inventory(Self::current(flow)?, 0)
+    }
+
     pub fn process(dataflow: &mut dataflow::Dataflow, delta_secs: f32) -> Result<(), PlayerError> {
         let resource = dataflow.find_resources::<PlayerResource>()?;
         let mut resource = resource.borrow_mut().map_err(dataflow::DataflowError::from)?;

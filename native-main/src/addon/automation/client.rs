@@ -1,5 +1,5 @@
 use super::*;
-use crate::addon::inventory;
+use crate::addon::{PlayerSystem, inventory};
 use godot::prelude::{VarDictionary, vdict};
 use native_core::dataflow::Block;
 
@@ -121,7 +121,7 @@ pub fn transfer(
     deposit: bool,
 ) -> Outcome {
     let id = target(f, c)?;
-    let bag = inventory::player(f).ok_or("プレイヤーがいません")?;
+    let bag = PlayerSystem::inventory(f).ok_or("プレイヤーがいません")?;
     let inv = f.get_block_inventory(id, slot).ok_or("在庫がありません")?;
     if slot == PROCESSING || (deposit && slot != INPUT) {
         return Err("移動できません");
