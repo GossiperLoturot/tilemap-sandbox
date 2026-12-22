@@ -1,0 +1,102 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/automation.gd" id="1"]
+[ext_resource type="PackedScene" path="res://scenes/inventory.tscn" id="2"]
+[ext_resource type="PackedScene" path="res://scenes/equipment.tscn" id="3"]
+[ext_resource type="Script" path="res://scripts/field.gd" id="4"]
+[ext_resource type="Texture2D" path="res://icons/none.svg" id="5"]
+[ext_resource type="Texture2D" path="res://icons/tile.svg" id="6"]
+[ext_resource type="Texture2D" path="res://icons/block.svg" id="7"]
+[ext_resource type="Texture2D" path="res://icons/entity.svg" id="8"]
+
+[node name="Interaction" type="Control"]
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+script = ExtResource("1")
+
+[node name="Field" type="Control" parent="."]
+mouse_filter = 2
+anchor_right = 1.0
+anchor_bottom = 1.0
+script = ExtResource("4")
+
+[node name="Selection" type="Label" parent="Field"]
+mouse_filter = 2
+theme_override_constants/outline_size = 5
+
+[node name="Modes" type="VBoxContainer" parent="."]
+offset_left = 14.0
+offset_top = 48.0
+
+[node name="Mode0" type="Button" parent="Modes"]
+text = "通常"
+icon = ExtResource("5")
+theme_override_constants/icon_max_width = 22
+focus_mode = 0
+
+[node name="Mode1" type="Button" parent="Modes"]
+text = "地形"
+icon = ExtResource("6")
+theme_override_constants/icon_max_width = 22
+focus_mode = 0
+
+[node name="Mode2" type="Button" parent="Modes"]
+text = "ブロック"
+icon = ExtResource("7")
+theme_override_constants/icon_max_width = 22
+focus_mode = 0
+
+[node name="Mode3" type="Button" parent="Modes"]
+text = "エンティティ"
+icon = ExtResource("8")
+theme_override_constants/icon_max_width = 22
+focus_mode = 0
+
+[node name="Hotbar" type="HBoxContainer" parent="."]
+anchor_left = 0.5
+anchor_right = 0.5
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_top = -16.0
+offset_bottom = -16.0
+grow_horizontal = 2
+grow_vertical = 0
+
+[node name="Button0" type="Button" parent="Hotbar"]
+text = "1"
+focus_mode = 0
+
+[node name="Button1" type="Button" parent="Hotbar"]
+text = "2"
+focus_mode = 0
+
+[node name="Button2" type="Button" parent="Hotbar"]
+text = "3"
+focus_mode = 0
+
+[node name="Button3" type="Button" parent="Hotbar"]
+text = "4"
+focus_mode = 0
+
+[node name="Button4" type="Button" parent="Hotbar"]
+text = "E  所持品"
+focus_mode = 0
+
+[node name="Message" type="Label" parent="."]
+anchor_left = 0.5
+anchor_right = 0.5
+grow_horizontal = 2
+offset_top = 12.0
+theme_override_constants/outline_size = 5
+
+[node name="Player" parent="." instance=ExtResource("2")]
+offset_left = 130.0
+offset_top = 80.0
+
+[node name="Equipment" parent="." instance=ExtResource("3")]
+offset_left = 530.0
+offset_top = 80.0
+
+[node name="Refresh" type="Timer" parent="."]
+wait_time = 0.1

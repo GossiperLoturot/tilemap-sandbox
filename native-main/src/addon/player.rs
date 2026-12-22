@@ -1,8 +1,6 @@
 use glam::*;
 use native_core::*;
 
-use crate::addon::CallbackResource;
-
 // resource
 
 pub enum PlayerState {
@@ -61,16 +59,6 @@ impl dataflow::EventHandler<dataflow::EntityId> for PlayerEventHandler {
             panic!("player is already no exist.");
         }
         resource.current = None;
-    }
-
-    fn on_use(&self, dataflow: &mut dataflow::Dataflow, id: dataflow::EntityId) {
-        let Some(inventory_id) = dataflow.get_entity_inventory(id, 0) else {
-            return;
-        };
-
-        let callback = dataflow.find_resources::<CallbackResource>().unwrap();
-        let callback = callback.borrow().map_err(dataflow::DataflowError::from).unwrap();
-        callback.callback.call(&[godot::builtin::Variant::from("use_player"), godot::builtin::Variant::from(inventory_id as u32)]);
     }
 }
 

@@ -9,7 +9,7 @@ const INPUT: u16 = 0;
 const PROCESSING: u16 = 1;
 const OUTPUT: u16 = 2;
 
-const ITEMS: [(&str, &str); 2] = [("demo:ore", "鉄鉱石"), ("demo:ingot", "鉄インゴット")];
+use super::inventory::ITEMS;
 const BLOCKS: [(&str, &str, &str); 4] = [
     ("demo:miner", "採掘機", "res://images/dirt.webp"),
     ("demo:belt", "ベルト", "res://images/fallenleaves.webp"),
@@ -105,12 +105,11 @@ impl AutomationInfo {
 #[derive(Default)]
 struct AutomationState {
     elapsed: u32,
-    stopped: bool,
     draining: bool,
 }
 
-struct AutomationResource {
-    catalog: Vec<(u16, &'static str)>,
+pub(super) struct AutomationResource {
+    pub(super) catalog: Vec<(u16, &'static str)>,
     definitions: AHashMap<u16, AutomationInfo>,
     states: AHashMap<BlockId, AutomationState>,
     names: AHashMap<u16, &'static str>,
@@ -168,7 +167,7 @@ impl AutomationResource {
             definitions,
             catalog: BLOCKS.iter().map(|&(key,title,_)| (registry.get(key),title)).collect(),
             states: AHashMap::new(),
-            names: ITEMS.iter().map(|&(name, _)| (registry.get(name), name)).collect(),
+            names: ITEMS.iter().map(|&(name, ..)| (registry.get(name), name)).collect(),
         }
     }
 }
@@ -210,18 +209,6 @@ impl EventHandler<BlockId> for AutomationEventHandler {
         let cell = flow.find_resources::<AutomationResource>().unwrap();
         cell.borrow_mut().unwrap().states.remove(&id);
     }
-
-    fn on_use(&self, flow: &mut Dataflow, id: BlockId) {
-        let cell = flow.find_resources::<AutomationResource>().unwrap();
-        let mut resource = cell.borrow_mut().unwrap();
-        let info = &resource.definitions[&flow.get_block(id).unwrap().archetype_id];
-        let reset = info.process.as_ref().is_some_and(|recipe| recipe.take.is_empty());
-        let state = resource.states.get_mut(&id).unwrap();
-        if reset {
-            state.elapsed = 0;
-        }
-        state.stopped = !state.stopped;
-    }
 }
 
 // system
@@ -230,9 +217,7 @@ pub struct AutomationSystem;
 
 impl AutomationSystem {
     pub fn register(builder: &mut core::ContextBuilder) {
-        for (name, title) in ITEMS {
-            builder.add_item(name.into(), move |_| core::ItemInfo { display_name: title.into(), ..Default::default() });
-        }
+
         for (name, title, image) in BLOCKS {
             builder.add_block(name.into(), move |_| core::BlockInfo {
                 display_name: title.into(),
@@ -258,9 +243,7 @@ impl AutomationSystem {
         // Positions and ownership cannot change during the catch-up loop.
         let mut order = Vec::new();
         for (&id, state) in &resource.states {
-            if state.stopped {
-                continue;
-            }
+            if state.draining && state.elapsed == 0 { continue; }
             let block = flow.get_block(id)?;
             let info = &resource.definitions[&block.archetype_id];
             let slot = if info.process.is_some() { OUTPUT } else { INPUT };
@@ -320,7 +303,7 @@ impl AutomationSystem {
                 let Some(output) = info.output else { continue };
                 let (_, neighbor) = output.cells(coord, flow.get_block_archetype(kind)?.size);
                 let Some(&target) = flow.find_block_with_point(neighbor) else { continue };
-                if states.get(&target).is_none_or(|state| state.stopped || state.draining) {
+                if states.get(&target).is_none_or(|state| state.draining) {
                     continue;
                 }
                 let block = flow.get_block(target)?;
@@ -387,7 +370,7 @@ mod tests {
         for (i, (key, ..)) in BLOCKS.iter().enumerate() {
             registry.set(key.to_string(), i as u16);
         }
-        for (i, (key, _)) in ITEMS.iter().enumerate() {
+        for (i, (key, ..)) in ITEMS.iter().enumerate() {
             registry.set(key.to_string(), i as u16);
         }
         let mut resource = AutomationResource::new(&registry);
@@ -411,8 +394,7 @@ mod tests {
             item_storage: ItemStorageInfo {
                 items: ITEMS
                     .iter()
-                    .map(|(_, name)| ItemInfo { display_name: name.to_string(), description: String::new() })
-                    .chain([ItemInfo { display_name: "Coal".into(), description: String::new() }])
+                    .map(|(_, name, ..)| ItemInfo { display_name: name.to_string(), description: String::new() })
                     .collect(),
             },
             event_handlers: EventHandlers {
@@ -510,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn processing_pauses_and_waits_for_output() {
+    fn processing_waits_for_output_and_protects_inventory() {
         let mut f = world(IVec2::ONE, |_| {});
         let id = place(&mut f, 2, 0);
         let chest = place(&mut f, 3, 1);
@@ -521,15 +503,11 @@ mod tests {
         assert_eq!(f.get_item_amount(input, 0).unwrap(), 2);
         assert_eq!(f.get_item_amount(processing, 0).unwrap(), 2);
         f.remove_item(input, item(0, 2)).unwrap();
-        f.use_block(id).unwrap();
-        run(&mut f, 50);
         assert!(f.remove_block(id).is_err());
-        assert_eq!(f.get_item_amount(processing, 0).unwrap(), 2);
-        f.use_block(id).unwrap();
         run(&mut f, 46);
         assert_eq!(count(&f, chest, 1), 0);
         assert_eq!(count(&f, chest, 0), 0);
-        f.use_block(chest).unwrap();
+        client::enable(&mut f, IVec2::X, false).unwrap();
         f.insert_item(output, item(1, 64)).unwrap();
         run(&mut f, 3);
         assert_eq!(f.get_item_amount(processing, 0).unwrap(), 2);
@@ -545,8 +523,6 @@ mod tests {
         let output = f.get_block_inventory(id, OUTPUT).unwrap();
         assert_eq!(f.get_item_amount(output, 0).unwrap(), 1);
         f.remove_item(output, item(0, 1)).unwrap();
-        run(&mut f, 5);
-        f.use_block(id).unwrap();
         f.remove_block(id).unwrap();
     }
 

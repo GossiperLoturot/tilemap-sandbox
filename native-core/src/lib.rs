@@ -74,7 +74,7 @@ pub struct BlockInfo {
     pub size: IVec2,
     pub collision_rect: Option<Rect2>,
     pub rendering_rect: Rect2,
-    pub event_handler: EventHandler<dataflow::TileId>,
+    pub event_handler: EventHandler<dataflow::BlockId>,
 }
 
 #[derive(Default)]
@@ -85,7 +85,7 @@ pub struct EntityInfo {
     pub y_sorting: bool,
     pub collision_rect: Option<Rect2>,
     pub rendering_rect: Rect2,
-    pub event_handler: EventHandler<dataflow::TileId>,
+    pub event_handler: EventHandler<dataflow::EntityId>,
 }
 
 #[derive(Default)]

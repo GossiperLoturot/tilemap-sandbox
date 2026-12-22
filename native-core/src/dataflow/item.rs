@@ -2,11 +2,8 @@ use super::{BlockId, EntityId};
 
 pub type InventoryId = u64;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InventoryOwner {
-    /// Global inventory with no associated block or entity.
-    #[default]
-    Global,
     Block(BlockId, u16),
     Entity(EntityId, u16),
 }
@@ -34,7 +31,7 @@ pub struct Item {
     pub archetype_id: u16,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Inventory {
     pub owner: InventoryOwner,
     pub max_variety: u32,
@@ -92,11 +89,9 @@ impl ItemStorage {
 
         assert!(self.pages.len() <= u32::MAX as usize, "capacity overflow");
         let page_id = self.pages.len() as u32;
-        if inventory.owner != InventoryOwner::Global {
-            match self.owner_index.entry(inventory.owner) {
-                std::collections::hash_map::Entry::Occupied(_) => return Err(ItemError::InventoryConflict),
-                std::collections::hash_map::Entry::Vacant(entry) => { entry.insert(inventory_id); }
-            }
+        match self.owner_index.entry(inventory.owner) {
+            std::collections::hash_map::Entry::Occupied(_) => return Err(ItemError::InventoryConflict),
+            std::collections::hash_map::Entry::Vacant(entry) => { entry.insert(inventory_id); }
         }
         self.pages.push(ItemPage {
             version: Default::default(),
@@ -118,14 +113,12 @@ impl ItemStorage {
         Ok(())
     }
 
-    pub fn remove_inventory(&mut self, inventory_id: InventoryId) -> Result<Inventory, ItemError> {
+    fn remove_inventory(&mut self, inventory_id: InventoryId) -> Result<Inventory, ItemError> {
         let page_id = self.id_index.try_remove(usize::try_from(inventory_id).map_err(|_| ItemError::InventoryNotFound)?).ok_or(ItemError::InventoryNotFound)?;
 
         let _ = self.pages.swap_remove(page_id as usize);
         let inventory = self.inventories.swap_remove(page_id as usize);
-        if inventory.owner != InventoryOwner::Global {
-            self.owner_index.remove(&inventory.owner);
-        }
+        self.owner_index.remove(&inventory.owner);
 
         if let Some(page) = self.pages.get(page_id as usize) {
             *self.id_index.get_mut(page.id as usize).unwrap() = page_id;
@@ -354,8 +347,8 @@ mod tests {
     fn setup() -> (ItemStorage, InventoryId, InventoryId) {
         let info = ItemInfo { display_name: String::new(), description: String::new() };
         let mut storage = ItemStorage::new(ItemStorageInfo { items: vec![info; 3] });
-        let a = storage.insert_inventory(Inventory { owner: InventoryOwner::Global, max_variety: 2, max_stack: u32::MAX }).unwrap();
-        let b = storage.insert_inventory(Inventory { owner: InventoryOwner::Global, max_variety: 1, max_stack: 5 }).unwrap();
+        let a = storage.insert_inventory(Inventory { owner: InventoryOwner::Entity(1, 0), max_variety: 2, max_stack: u32::MAX }).unwrap();
+        let b = storage.insert_inventory(Inventory { owner: InventoryOwner::Block(1, 0), max_variety: 1, max_stack: 5 }).unwrap();
         (storage, a, b)
     }
 
@@ -429,7 +422,7 @@ mod tests {
         s.remove(b, item(0, 4)).unwrap();
         assert_eq!(s.get_capacity(b, 1), Ok(5));
         s.remove_inventory(b).unwrap();
-        let reused = s.insert_inventory(Inventory { owner: InventoryOwner::Global, max_variety: 1, max_stack: 1 }).unwrap();
+        let reused = s.insert_inventory(Inventory { owner: InventoryOwner::Block(1, 0), max_variety: 1, max_stack: 1 }).unwrap();
         assert_eq!(reused, b);
         s.transfer(a, reused, item(0, 1)).unwrap();
         assert_eq!(s.get_amount(reused, 0), Ok(1));
@@ -476,12 +469,12 @@ mod tests {
     #[test]
     fn inventory_ownership() {
         let mut storage = ItemStorage::new(ItemStorageInfo { items: vec![] });
-        let block = Inventory { owner: InventoryOwner::Block(1, 0), ..Default::default() };
-        let entity = Inventory { owner: InventoryOwner::Entity(1, 0), ..Default::default() };
+        let block = Inventory { owner: InventoryOwner::Block(1, 0), max_variety: 1, max_stack: 8 };
+        let entity = Inventory { owner: InventoryOwner::Entity(1, 0), max_variety: 1, max_stack: 8 };
         let a = storage.insert_inventory(block.clone()).unwrap();
         let b = storage.insert_inventory(entity.clone()).unwrap();
         assert_eq!(storage.insert_inventory(block), Err(ItemError::InventoryConflict));
-        assert_eq!(storage.insert_inventory(entity), Err(ItemError::InventoryConflict));
+        assert_eq!(storage.insert_inventory(entity.clone()), Err(ItemError::InventoryConflict));
         assert_eq!(storage.pages.len(), 2);
         assert_eq!(storage.get_block_inventory(1, 0), Some(a));
         assert_eq!(storage.get_entity_inventory(1, 0), Some(b));
@@ -490,8 +483,8 @@ mod tests {
         assert_eq!(storage.get_inventory(b).unwrap().owner, InventoryOwner::Entity(1, 0));
         storage.remove_inventory(b).unwrap();
         assert_eq!(storage.get_entity_inventory(1, 0), None);
-        let reused = storage.insert_inventory(Inventory::default()).unwrap();
+        let reused = storage.insert_inventory(entity).unwrap();
         assert_eq!(reused, b);
-        assert!(storage.owner_index.is_empty());
+        assert_eq!(storage.get_entity_inventory(1, 0), Some(reused));
     }
 }

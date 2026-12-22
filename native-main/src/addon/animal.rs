@@ -63,8 +63,6 @@ impl dataflow::EventHandler<dataflow::EntityId> for AnimalEventHandler {
         let index = resource.storage.iter().position(|data| data.entity_id == id).unwrap();
         resource.storage.swap_remove(index);
     }
-
-    fn on_use(&self, _: &mut dataflow::Dataflow, _: dataflow::EntityId) { }
 }
 
 // system

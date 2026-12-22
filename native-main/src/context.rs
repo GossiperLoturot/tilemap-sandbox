@@ -13,15 +13,37 @@ pub struct Context {
 #[godot_api]
 impl Context {
     #[func]
-    fn get_automation_catalog(&mut self) -> VarDictionary {
-        let Some(ctx) = self.context.as_mut() else { return Default::default() };
-        addon::client::catalog(&mut ctx.dataflow)
+    fn get_player_location(&self) -> Vector2 {
+        self.context.as_ref().and_then(|c| addon::content::location(&c.dataflow))
+            .map_or(Vector2::ZERO, |p| Vector2::new(p.x, p.y))
     }
 
     #[func]
-    fn can_place_block(&mut self, kind: u16, coord: Vector2i) -> bool {
-        let Some(ctx) = self.context.as_mut() else { return Default::default() };
-        addon::client::can_place(&mut ctx.dataflow, kind, IVec2::new(coord.x, coord.y))
+    fn inspect_target(&self, mode: i32, position: Vector2) -> VarDictionary {
+        self.context.as_ref().map(|c| addon::content::inspect(&c.dataflow, mode, Vec2::new(position.x, position.y))).unwrap_or_default()
+    }
+
+    #[func]
+    fn break_target(&mut self, mode: i32, position: Vector2) -> GString {
+        let Some(c) = self.context.as_mut() else { return "未初期化".into() };
+        addon::content::harvest(&mut c.dataflow, mode, Vec2::new(position.x, position.y)).into()
+    }
+
+    #[func]
+    fn get_item_catalog(&self) -> VarDictionary {
+        self.context.as_ref().map(|c| addon::content::catalog(&c.dataflow)).unwrap_or_default()
+    }
+
+    #[func]
+    fn get_automation_catalog(&self) -> VarDictionary {
+        let Some(ctx) = self.context.as_ref() else { return Default::default() };
+        addon::client::catalog(&ctx.dataflow)
+    }
+
+    #[func]
+    fn can_place_block(&self, kind: u16, coord: Vector2i) -> bool {
+        let Some(ctx) = self.context.as_ref() else { return Default::default() };
+        addon::client::can_place(&ctx.dataflow, kind, IVec2::new(coord.x, coord.y))
     }
 
     #[func]
@@ -31,15 +53,15 @@ impl Context {
     }
 
     #[func]
-    fn inspect_block(&mut self, coord: Vector2i) -> VarDictionary {
-        let Some(ctx) = self.context.as_mut() else { return Default::default() };
-        addon::client::inspect(&mut ctx.dataflow, IVec2::new(coord.x, coord.y))
+    fn inspect_block(&self, coord: Vector2i) -> VarDictionary {
+        let Some(ctx) = self.context.as_ref() else { return Default::default() };
+        addon::client::inspect(&ctx.dataflow, IVec2::new(coord.x, coord.y))
     }
 
     #[func]
-    fn get_player_inventory(&mut self) -> VarArray {
-        let Some(ctx) = self.context.as_mut() else { return Default::default() };
-        addon::client::player_items(&mut ctx.dataflow)
+    fn get_player_inventory(&self) -> VarArray {
+        let Some(ctx) = self.context.as_ref() else { return Default::default() };
+        addon::inventory::player_items(&ctx.dataflow)
     }
 
     #[func]
@@ -62,7 +84,7 @@ impl Context {
 
 
     #[func]
-    fn open(&mut self, viewport: Gd<godot::classes::Viewport>, callback: Callable) {
+    fn open(&mut self, viewport: Gd<godot::classes::Viewport>) {
         let mut builder = core::ContextBuilder::new();
 
         // dirt tile
@@ -399,6 +421,24 @@ impl Context {
                         }
                     }
                 }),
+                Box::new(addon::DiscreteGenerator {
+                    probability: 0.04,
+                    sample_fn: {
+                        let archetype_id = registry.get("block_fallenleaves");
+                        move |dataflow, coord| {
+                            let _ = dataflow.insert_block(core::dataflow::Block { archetype_id, coord, ..Default::default() });
+                        }
+                    }
+                }),
+                Box::new(addon::DiscreteGenerator {
+                    probability: 0.04,
+                    sample_fn: {
+                        let archetype_id = registry.get("block_mixpebbles");
+                        move |dataflow, coord| {
+                            let _ = dataflow.insert_block(core::dataflow::Block { archetype_id, coord, ..Default::default() });
+                        }
+                    }
+                }),
                 Box::new(addon::RandomGenerator {
                     probability: 0.01,
                     sample_fn: {
@@ -414,7 +454,9 @@ impl Context {
 
         // player resource
         builder.add_resource(|_| addon::PlayerResource::new());
+        addon::inventory::register(&mut builder);
         addon::AutomationSystem::register(&mut builder);
+        addon::content::register(&mut builder);
 
         // player spawn resource
         builder.add_resource(|registry| addon::PlayerSpawnResource { archetype_id: registry.get("entity_player") });
@@ -422,22 +464,12 @@ impl Context {
         // animal resource
         builder.add_resource(|_| addon::AnimalResource::new());
 
-        // callback resource
-        builder.add_resource(|_| addon::CallbackResource::new(callback));
-
-        // build
+        let field = load::<godot::classes::Shader>("res://shaders/field.gdshader");
+        let shadow = load::<godot::classes::Shader>("res://shaders/field_shadow.gdshader");
         let desc = core::BuildInfo {
-            tile_shaders: vec![
-                load("res://shaders/field.gdshader"),
-            ],
-            block_shaders: vec![
-                load("res://shaders/field.gdshader"),
-                load("res://shaders/field_shadow.gdshader"),
-            ],
-            entity_shaders: vec![
-                load("res://shaders/field.gdshader"),
-                load("res://shaders/field_shadow.gdshader"),
-            ],
+            tile_shaders: vec![field.clone()],
+            block_shaders: vec![field.clone(), shadow.clone()],
+            entity_shaders: vec![field, shadow],
             viewport,
         };
         self.context = Some(builder.build(desc));
@@ -469,7 +501,8 @@ impl Context {
 
         // player system
         addon::PlayerSystem::process(&mut context.dataflow, delta_secs).unwrap();
-        // animal sysyem
+        addon::content::process(&mut context.dataflow, delta_secs);
+        // animal system
         addon::AnimalSystem::process(&mut context.dataflow, delta_secs).unwrap();
     }
 

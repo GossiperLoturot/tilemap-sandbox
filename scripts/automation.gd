@@ -1,191 +1,105 @@
 extends Control
 
-var camera: Camera3D
+@onready var field = $Field
+@onready var panel = $Equipment
+@onready var bag = $Player
 var catalog: Dictionary
-var kind := -1
+var kinds: Array
 var selected: Variant = null
-var panel := PanelContainer.new()
-var columns := HBoxContainer.new()
-var bar := HBoxContainer.new()
-var message := Label.new()
-var progress: ProgressBar
-var last := []
-var cooldown := 0.0
-var buttons := {}
 
 func _ready():
-	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	mouse_filter = MOUSE_FILTER_IGNORE
 	catalog = Context.get_automation_catalog()
-	add_child(bar)
-	bar.set_anchors_and_offsets_preset(PRESET_CENTER_BOTTOM)
-	bar.grow_horizontal = GROW_DIRECTION_BOTH
-	bar.grow_vertical = GROW_DIRECTION_BEGIN
-	bar.offset_bottom = -16
-	bar.offset_top = -16
-	for id in catalog:
-		var entry = catalog[id]
-		var title = ("→ " if entry.input else "") + entry.title + (" →" if entry.output else "")
-		buttons[id] = button(bar, " %d   %s " % [buttons.size()+1, title], choose.bind(id))
-	button(bar, " E   所持品 ", inventory)
-	add_child(message)
-	message.set_anchors_and_offsets_preset(PRESET_CENTER_TOP)
-	message.grow_horizontal = GROW_DIRECTION_BOTH
-	message.position.y = 16
-	message.add_theme_color_override("font_outline_color", Color.BLACK)
-	message.add_theme_constant_override("outline_size", 5)
-	add_child(panel)
-	panel.set_anchors_and_offsets_preset(PRESET_CENTER)
-	panel.grow_horizontal = GROW_DIRECTION_BOTH
-	panel.grow_vertical = GROW_DIRECTION_BOTH
-	var margin := MarginContainer.new()
-	for side in ["top","bottom","left","right"]:
-		margin.add_theme_constant_override("margin_"+side, 16)
-	panel.add_child(margin)
-	margin.add_child(columns)
-	columns.add_theme_constant_override("separation", 24)
-	choose(-1)
+	kinds = catalog.keys()
+	var icons = {}
+	var items = Context.get_item_catalog()
+	for id in items:
+		var entry = items[id]
+		icons[id] = [load(entry.image), entry.title + "\n" + entry.description]
+	for window in [bag, panel]:
+		window.set_icons(icons)
+	for i in kinds.size():
+		var id = kinds[i]
+		var info = catalog[id]
+		var button = $Hotbar.get_child(i)
+		button.text = " %d   %s%s%s " % [i+1,"→ " if info.input else "",info.title," →" if info.output else ""]
+		button.pressed.connect(choose.bind(0,id))
+	for i in 4:
+		$Modes.get_child(i).pressed.connect(choose.bind(i))
+	$Hotbar/Button4.pressed.connect(inventory)
+	for window in [bag, panel]:
+		window.closed.connect(choose.bind(0))
+		window.transfer.connect(move_stack.bind(window == bag))
+	panel.enabled_changed.connect(toggle)
+	panel.dismantle.connect(dismantle)
+	field.notice.connect(message)
+	field.equipment.connect(open_equipment)
+	$Refresh.timeout.connect(refresh)
+	choose(0)
 
-func button(parent, title, action):
-	var b := Button.new()
-	b.text = title
-	b.focus_mode = FOCUS_NONE
-	b.pressed.connect(action)
-	parent.add_child(b)
-	return b
+func message(text):
+	$Message.text = text
 
-func label(parent, title):
-	var l := Label.new()
-	l.text = title
-	parent.add_child(l)
-	return l
-
-func choose(id):
-	kind = id
+func choose(mode, kind = -1):
+	$Refresh.stop()
+	field.choose(mode, kind)
 	selected = null
-	panel.hide()
-	last = []
-	for key in buttons:
-		buttons[key].modulate = Color("72ffca") if key == id else Color.WHITE
-	message.text = "左クリックで配置   /   右クリックで解除" if id >= 0 else ""
-
-func inventory():
-	var opening := not panel.visible
-	choose(-1)
-	if opening:
-		panel.show()
-		refresh()
-
-func cell() -> Vector2i:
-	var p := camera.project_position(get_viewport().get_mouse_position(), camera.global_position.z)
-	return Vector2i(Vector2(p.x,p.y).floor())
+	for window in [bag, panel]:
+		window.hide()
+	for i in 4:
+		$Modes.get_child(i).modulate = Color.AQUAMARINE if mode == i and kind < 0 else Color.WHITE
+		$Hotbar.get_child(i).modulate = Color.AQUAMARINE if kind == kinds[i] else Color.WHITE
+	message("左クリックで配置   /   右クリックで解除" if kind >= 0 else "")
 
 func _unhandled_input(event):
 	if event is InputEventKey and event.pressed and not event.echo:
-		var index = event.keycode - KEY_1
-		if index >= 0 and index < catalog.size():
-			choose(catalog.keys()[index])
-		elif event.keycode == KEY_E:
-			inventory()
-		elif event.keycode == KEY_ESCAPE:
-			choose(-1)
-	if event is InputEventMouseButton and event.pressed:
-		if event.button_index == MOUSE_BUTTON_RIGHT:
-			choose(-1)
-		elif event.button_index == MOUSE_BUTTON_LEFT:
-			var pos := cell()
-			if kind >= 0:
-				message.text = Context.place_block(kind,pos)
-			elif not Context.inspect_block(pos).is_empty():
-				choose(-1)
-				selected = pos
-				panel.show()
-				refresh()
-			else:
-				choose(-1)
+		match event.keycode:
+			KEY_1, KEY_2, KEY_3, KEY_4: choose(0,kinds[event.keycode-KEY_1])
+			KEY_E, KEY_I: inventory()
+			KEY_ESCAPE: choose(0)
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
+		choose(0)
 
-func _process(delta):
-	queue_redraw()
-	cooldown -= delta
-	if panel.visible and cooldown <= 0 and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+func inventory():
+	var closing = bag.visible and not panel.visible
+	choose(0)
+	if not closing:
+		bag.show()
+		$Refresh.start()
 		refresh()
 
-func _draw():
-	if kind < 0 or get_viewport().gui_get_hovered_control():
-		return
-	var c := cell()
-	var p := camera.unproject_position(Vector3(c.x,c.y,0))
-	var q := camera.unproject_position(Vector3(c.x+1,c.y+1,0))
-	var rect := Rect2(p,q-p).abs()
-	var tint := Color.AQUAMARINE if Context.can_place_block(kind,c) else Color.TOMATO
-	draw_rect(rect,Color(tint,0.38))
-	draw_rect(rect,tint,false,2)
-
-func move_stack(slot, key, deposit):
-	var amount := 2147483647 if Input.is_key_pressed(KEY_SHIFT) else 1
-	message.text = Context.transfer_item(selected,slot,key,amount,deposit)
+func open_equipment(cell):
+	choose(0)
+	selected = cell
+	bag.show()
+	panel.show()
+	$Refresh.start()
 	refresh()
 
-func stacks(parent, rows, slot, deposit, locked):
-	if rows.is_empty():
-		label(parent,"—")
-	for row in rows:
-		var title = "%s     × %d" % [row.title,row.amount]
-		if locked:
-			label(parent,title)
-		else:
-			button(parent,title,move_stack.bind(slot,row.kind,deposit))
-
-func column():
-	var box := VBoxContainer.new()
-	box.custom_minimum_size.x = 220
-	columns.add_child(box)
-	return box
+func move_stack(slot, key, deposit):
+	var amount = 2147483647 if Input.is_key_pressed(KEY_SHIFT) else 1
+	if panel.visible:
+		message(Context.transfer_item(selected,slot,key,amount,deposit))
+	refresh()
 
 func toggle(enabled):
-	message.text = Context.set_block_enabled(selected, enabled)
+	message(Context.set_block_enabled(selected, enabled))
 	refresh()
 
 func dismantle():
 	var error = Context.remove_block(selected)
 	if error.is_empty():
-		choose(-1)
-	message.text = error
+		choose(0)
+	message(error)
 
 func refresh():
-	cooldown = 0.1
-	var bag = Context.get_player_inventory()
-	var data = {} if selected == null else Context.inspect_block(selected)
-	if selected != null and data.is_empty():
-		choose(-1)
+	if not bag.visible and not panel.visible:
 		return
-	var elapsed = data.get("elapsed", 0)
-	data.erase("elapsed")
-	if last == [bag,data]:
-		if is_instance_valid(progress):
-			progress.value = elapsed
-		return
-	progress = null
-	last = [bag,data]
-	for child in columns.get_children():
-		columns.remove_child(child)
-		child.queue_free()
-	var left = column()
-	label(left,"所持品")
-	stacks(left,bag,0,true,data.is_empty() or not data.slots.has(0))
-	label(left,"クリックで1個移動\nShift + クリックで一括移動")
-	button(left,"閉じる   Esc",choose.bind(-1))
-	if data.is_empty():
-		return
-	var right = column()
-	label(right,catalog[data.kind].title + "   /   " + data.status)
-	if data.ticks:
-		progress = ProgressBar.new()
-		progress.max_value = data.ticks
-		progress.value = elapsed
-		right.add_child(progress)
-	for slot in data.slots:
-		label(right,["入力" if data.ticks else "保管","加工中","出力"][slot])
-		stacks(right,data.slots[slot],slot,false,slot == 1)
-	button(right,"停止" if data.enabled else "再開",toggle.bind(not data.enabled))
-	button(right,"撤去",dismantle)
+	var allow_deposit = false
+	if panel.visible:
+		var data = Context.inspect_block(selected)
+		if data.is_empty():
+			choose(0)
+			return
+		panel.equipment(catalog[data.kind].title,data)
+		allow_deposit = data.slots.has(0)
+	bag.display(Context.get_player_inventory(), not allow_deposit)

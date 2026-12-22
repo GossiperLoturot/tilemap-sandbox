@@ -1,7 +1,7 @@
 use super::*;
-use crate::addon::PlayerResource;
-use godot::prelude::{VarArray, VarDictionary, vdict};
-use native_core::dataflow::{Block, InventoryId};
+use crate::addon::inventory;
+use godot::prelude::{VarDictionary, vdict};
+use native_core::dataflow::Block;
 
 type Outcome = Result<(), &'static str>;
 
@@ -68,33 +68,8 @@ pub fn enable(f: &mut Dataflow, c: IVec2, enabled: bool) -> Outcome {
     let cell = f.find_resources::<AutomationResource>().unwrap();
     let mut r = cell.borrow_mut().unwrap();
     let state = r.states.get_mut(&id).unwrap();
-    state.stopped = false;
     state.draining = !enabled;
     Ok(())
-}
-
-fn player(f: &Dataflow) -> Option<InventoryId> {
-    let cell = f.find_resources::<PlayerResource>().ok()?;
-    let id = cell.borrow().ok()?.current?;
-    f.get_entity_inventory(id, 0)
-}
-
-fn items(f: &Dataflow, id: InventoryId) -> VarArray {
-    let mut rows = VarArray::new();
-    for stack in &f.get_item_page(id).unwrap().items {
-        let title = &f
-            .get_item_archetype(stack.archetype_id)
-            .unwrap()
-            .display_name;
-        rows.push(
-            &vdict! {"title"=>title.as_str(),"kind"=>stack.archetype_id,"amount"=>stack.amount},
-        );
-    }
-    rows
-}
-
-pub fn player_items(f: &Dataflow) -> VarArray {
-    player(f).map(|id| items(f, id)).unwrap_or_default()
 }
 
 pub fn inspect(f: &Dataflow, c: IVec2) -> VarDictionary {
@@ -107,8 +82,8 @@ pub fn inspect(f: &Dataflow, c: IVec2) -> VarDictionary {
     let state = &r.states[&id];
     let info = &r.definitions[&kind];
     let ticks = info.process.as_ref().map_or(0, |p| p.ticks);
-    let enabled = !state.draining && !state.stopped;
-    let status = if state.stopped || (!enabled && state.elapsed == 0) {
+    let enabled = !state.draining;
+    let status = if !enabled && state.elapsed == 0 {
         "停止中"
     } else if ticks > 0 && state.elapsed == ticks {
         "出力満杯"
@@ -131,7 +106,7 @@ pub fn inspect(f: &Dataflow, c: IVec2) -> VarDictionary {
     let mut slots = VarDictionary::new();
     for slot in [INPUT, PROCESSING, OUTPUT] {
         if let Some(inv) = f.get_block_inventory(id, slot) {
-            slots.set(slot, &items(f, inv));
+            slots.set(slot, &inventory::items(f, inv));
         }
     }
     vdict! {"kind"=>kind,"enabled"=>enabled,"status"=>status,"elapsed"=>state.elapsed,"ticks"=>ticks,"slots"=>&slots}
@@ -146,7 +121,7 @@ pub fn transfer(
     deposit: bool,
 ) -> Outcome {
     let id = target(f, c)?;
-    let bag = player(f).ok_or("プレイヤーがいません")?;
+    let bag = inventory::player(f).ok_or("プレイヤーがいません")?;
     let inv = f.get_block_inventory(id, slot).ok_or("在庫がありません")?;
     if slot == PROCESSING || (deposit && slot != INPUT) {
         return Err("移動できません");
@@ -163,22 +138,7 @@ pub fn transfer(
             return Err("材料が違います");
         }
     }
-    let (src, dst) = if deposit { (bag, inv) } else { (inv, bag) };
-    let amount = amount
-        .min(f.get_item_amount(src, key).unwrap_or(0))
-        .min(f.get_item_capacity(dst, key).unwrap_or(0));
-    if amount == 0 {
-        return Err("在庫不足または移動先が満杯です");
-    }
-    f.transfer_item(
-        src,
-        dst,
-        Item {
-            archetype_id: key,
-            amount,
-        },
-    )
-    .map_err(|_| "移動できません")
+    inventory::transfer(f, bag, inv, key, amount, deposit)
 }
 
 #[cfg(test)]
@@ -197,5 +157,8 @@ mod tests {
             .unwrap();
         assert_eq!(f.get_item_amount(inv, 0).unwrap(), 1);
         assert!(remove(&mut f, IVec2::ZERO).is_err());
+        enable(&mut f, IVec2::ZERO, true).unwrap();
+        AutomationSystem::process(&mut f, 24).unwrap();
+        assert_eq!(f.get_item_amount(inv, 0).unwrap(), 2);
     }
 }
