@@ -38,7 +38,15 @@ impl dataflow::Resource for AnimalResource {}
 
 // event handler
 
-pub struct AnimalEventHandler;
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WanderSettings {
+    pub speed: f32,
+    pub rest_seconds: [f32; 2],
+    pub distance: [f32; 2],
+}
+
+pub(super) struct AnimalEventHandler(pub WanderSettings);
 
 impl dataflow::EventHandler<dataflow::EntityId> for AnimalEventHandler {
     fn on_insert(&self, dataflow: &mut dataflow::Dataflow, id: dataflow::EntityId) {
@@ -47,11 +55,11 @@ impl dataflow::EventHandler<dataflow::EntityId> for AnimalEventHandler {
 
         resource.storage.push(AnimalData {
             entity_id: id,
-            min_rest_secs: 1.0,
-            max_rest_secs: 4.0,
-            min_distance: 1.0,
-            max_distance: 8.0,
-            speed: 1.0,
+            min_rest_secs: self.0.rest_seconds[0],
+            max_rest_secs: self.0.rest_seconds[1],
+            min_distance: self.0.distance[0],
+            max_distance: self.0.distance[1],
+            speed: self.0.speed,
             state: AnimalDataState::Init,
         });
     }

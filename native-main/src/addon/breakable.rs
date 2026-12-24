@@ -1,97 +1,36 @@
 use super::{ItemEntitySystem, ParticleSystem, SelectionSystem, selection::Target};
 use ahash::AHashMap;
-use native_core::{self as core, Vec2, dataflow::*};
+use native_core::{Vec2, dataflow::*};
 
-#[derive(Clone, Copy)]
-pub(super) struct BreakableInfo {
-    pub(super) name: &'static str,
-    pub(super) drop_item: Option<u16>,
+#[derive(Clone)]
+pub(super) struct TileHarvest {
+    pub replacement: u16,
+    pub drop: Option<Item>,
 }
 
-struct BreakableResource {
-    dirt: u16,
-    grass: u16,
-    grass_item: u16,
-    blocks: AHashMap<u16, BreakableInfo>,
+pub(super) struct BreakableResource {
+    pub tiles: AHashMap<u16, TileHarvest>,
+    pub blocks: AHashMap<u16, Option<Item>>,
 }
 
 impl Resource for BreakableResource {}
 
 pub struct BreakableSystem;
 impl BreakableSystem {
-    pub fn register(b: &mut core::ContextBuilder) {
-        b.add_resource(|reg| BreakableResource {
-            grass_item: reg.get("item_grass"),
-            dirt: reg.get("tile_dirt"),
-            grass: reg.get("tile_grass"),
-            blocks: [
-                (
-                    "block_fallenleaves",
-                    "落ち葉",
-                    Some(reg.get("item_fallenleaves")),
-                ),
-                ("block_mixgrass", "雑草", None),
-                ("block_dandelion", "タンポポ", None),
-                ("block_mixpebbles", "小石", Some(reg.get("item_mixpebbles"))),
-                ("block_oaktree", "オークの木", Some(reg.get("item_wood"))),
-            ]
-            .into_iter()
-            .map(|(k, n, i)| {
-                (
-                    reg.get(k),
-                    BreakableInfo {
-                        name: n,
-                        drop_item: i,
-                    },
-                )
-            })
-            .collect(),
-        });
-    }
-    pub(super) fn is_grass(f: &Dataflow, kind: u16) -> bool {
-        f.find_resources::<BreakableResource>()
-            .unwrap()
-            .borrow()
-            .unwrap()
-            .grass
-            == kind
-    }
-    pub(super) fn block(f: &Dataflow, kind: u16) -> Option<BreakableInfo> {
-        f.find_resources::<BreakableResource>()
-            .unwrap()
-            .borrow()
-            .unwrap()
-            .blocks
-            .get(&kind)
-            .copied()
-    }
-
     pub fn harvest(f: &mut Dataflow, mode: i32, p: Vec2) -> &'static str {
         let Some(s) = SelectionSystem::select(f, mode, p) else {
             return "対象がありません";
         };
-        let cell = f.find_resources::<BreakableResource>().unwrap();
-        let (dirt, grass) = {
-            let r = cell.borrow().unwrap();
-            (r.dirt, r.grass_item)
-        };
         let coord = (s.rect.min + s.rect.max) * 0.5;
         let scatter = matches!(s.target, Target::Block(..));
-        let key = match &s.target {
-            Target::Grass(_) => Some(grass),
-            Target::Block(_, k) => *k,
+        let item = match &s.target {
+            Target::Tile(_, info) => info.drop.clone(),
+            Target::Block(_, item) => item.clone(),
             Target::View => return "採集できません",
         };
         // Reserve the drop before changing the terrain. Roll it back on rejection.
-        let drop = if let Some(k) = key {
-            let Ok(id) = ItemEntitySystem::spawn(
-                f,
-                coord,
-                Item {
-                    archetype_id: k,
-                    amount: 1,
-                },
-            ) else {
+        let drop = if let Some(item) = item {
+            let Ok(id) = ItemEntitySystem::spawn(f, coord, item) else {
                 return "生成できません";
             };
             Some(id)
@@ -99,10 +38,10 @@ impl BreakableSystem {
             None
         };
         let removed = match s.target {
-            Target::Grass(id) => f.remove_tile(id).is_ok_and(|tile| {
+            Target::Tile(id, info) => f.remove_tile(id).is_ok_and(|tile| {
                 if f.insert_tile(Tile {
                     coord: tile.coord,
-                    archetype_id: dirt,
+                    archetype_id: info.replacement,
                     ..Default::default()
                 })
                 .is_ok()
@@ -135,11 +74,11 @@ impl BreakableSystem {
 mod tests {
     use super::*;
     use crate::addon::{
-        PlayerResource, PlayerSystem,
-        item_entity::{ItemEntityEventHandler, ItemEntityResource},
-        particle::{ParticleEventHandler, ParticleResource},
+        PlayerResource, PlayerSettings, PlayerSystem,
+        item_entity::{DropSettings, ItemEntityEventHandler, ItemEntityResource},
+        particle::{ParticleEventHandler, ParticleResource, ParticleSettings},
     };
-    use native_core::Rect2;
+    use native_core::{self as core, Rect2};
     use std::rc::Rc;
 
     #[test]
@@ -197,24 +136,25 @@ mod tests {
                 ],
             },
         });
-        f.insert_resources(PlayerResource::new()).unwrap();
-        f.insert_resources(ItemEntityResource::new(1)).unwrap();
-        f.insert_resources(ParticleResource::new(2)).unwrap();
+        f.insert_resources(PlayerResource::new(PlayerSettings {
+            spawn: [0.0; 2],
+            speed: 2.0,
+            max_variety: 32,
+            max_stack: 64,
+        })).unwrap();
+        f.insert_resources(ItemEntityResource::new(1, DropSettings {
+            attraction_radius: 2.0,
+            attraction_speed: 10.0,
+            pickup_radius: 0.5,
+        })).unwrap();
+        f.insert_resources(ParticleResource::new(2, ParticleSettings {
+            lifetime_seconds: 0.333,
+            scatter_density: 0.25,
+        })).unwrap();
         f.insert_resources(BreakableResource {
-            dirt: 0,
-            grass: 1,
-            grass_item: 0,
-            blocks: [(
-                0,
-                BreakableInfo {
-                    name: "tree",
-                    drop_item: Some(0),
-                },
-            )]
-            .into_iter()
-            .collect(),
-        })
-        .unwrap();
+            tiles: AHashMap::new(),
+            blocks: [(0, Some(Item { archetype_id: 0, amount: 1 }))].into_iter().collect(),
+        }).unwrap();
         let player = f.insert_entity(Entity::default()).unwrap();
         let coord = core::IVec2::new(-40, 0);
         f.insert_block(Block {

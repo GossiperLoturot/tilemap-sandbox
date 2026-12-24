@@ -3,22 +3,15 @@ use ahash::AHashMap;
 use native_core::dataflow::{
     BlockId, Dataflow, DataflowError, EventHandler, Inventory, InventoryOwner, Item, ItemChange, ItemError, Resource,
 };
-use native_core::{self as core, IVec2, Vec2};
+use native_core::IVec2;
 
 const INPUT: u16 = 0;
 const PROCESSING: u16 = 1;
 const OUTPUT: u16 = 2;
 
-use super::inventory::ITEMS;
-const BLOCKS: [(&str, &str, &str); 4] = [
-    ("demo:miner", "採掘機", "res://images/dirt.webp"),
-    ("demo:belt", "ベルト", "res://images/fallenleaves.webp"),
-    ("demo:furnace", "炉", "res://images/mixpebbles.webp"),
-    ("demo:chest", "箱", "res://images/grass.webp"),
-];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Direction {
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Direction {
     North,
     East,
     South,
@@ -36,10 +29,11 @@ impl Direction {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Port {
-    direction: Direction,
-    offset: u32,
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Port {
+    pub(super) direction: Direction,
+    pub(super) offset: u32,
 }
 
 impl Port {
@@ -58,23 +52,24 @@ impl Port {
 
 // definition
 
-struct ProcessInfo {
-    ticks: u32,
-    take: Vec<Item>,
-    give: Vec<Item>,
+#[derive(Clone)]
+pub(super) struct ProcessInfo {
+    pub(super) ticks: u32,
+    pub(super) take: Vec<Item>,
+    pub(super) give: Vec<Item>,
 }
 
-struct AutomationInfo {
-    input: Option<Port>,
-    output: Option<Port>,
-    process: Option<ProcessInfo>,
-    max_variety: u32,
-    max_stack: u32,
-    rate: u32,
+pub(super) struct AutomationInfo {
+    pub(super) input: Option<Port>,
+    pub(super) output: Option<Port>,
+    pub(super) process: Option<ProcessInfo>,
+    pub(super) max_variety: u32,
+    pub(super) max_stack: u32,
+    pub(super) rate: u32,
 }
 
 impl AutomationInfo {
-    fn valid(&self, size: IVec2) -> bool {
+    pub(super) fn valid(&self, size: IVec2) -> bool {
         if self.rate == 0 || self.max_stack == 0 || self.max_variety == 0 {
             return false;
         }
@@ -109,72 +104,27 @@ struct AutomationState {
 }
 
 pub(super) struct AutomationResource {
-    pub(super) catalog: Vec<(u16, &'static str)>,
+    pub(super) catalog: Vec<(u16, String)>,
     definitions: AHashMap<u16, AutomationInfo>,
     states: AHashMap<BlockId, AutomationState>,
-    names: AHashMap<u16, &'static str>,
+    names: AHashMap<u16, String>,
 }
 
 impl Resource for AutomationResource {}
 
 impl AutomationResource {
-    fn new(registry: &core::Registry) -> Self {
-        let ore = registry.get(ITEMS[0].0);
-        let ingot = registry.get(ITEMS[1].0);
-        let mut definitions = AHashMap::new();
-        let input = Some(Port { direction: Direction::West, offset: 0 });
-        let output = Some(Port { direction: Direction::East, offset: 0 });
-        let mut add = |name: &str, info: AutomationInfo| {
-            assert!(info.valid(IVec2::ONE), "invalid equipment: {name}");
-            definitions.insert(registry.get(name), info);
-        };
-        add(
-            "demo:miner",
-            AutomationInfo {
-                input: None,
-                output,
-                max_variety: 4,
-                max_stack: 64,
-                rate: 1,
-                process: Some(ProcessInfo {
-                    ticks: 24,
-                    take: vec![],
-                    give: vec![Item { archetype_id: ore, amount: 1 }],
-                }),
-            },
-        );
-        add("demo:belt", AutomationInfo { input, output, process: None, max_variety: 1, max_stack: 2, rate: 1 });
-        add(
-            "demo:furnace",
-            AutomationInfo {
-                input,
-                output,
-                max_variety: 4,
-                max_stack: 64,
-                rate: 1,
-                process: Some(ProcessInfo {
-                    ticks: 48,
-                    take: vec![Item { archetype_id: ore, amount: 2 }],
-                    give: vec![Item { archetype_id: ingot, amount: 1 }],
-                }),
-            },
-        );
-        add(
-            "demo:chest",
-            AutomationInfo { input, output: None, process: None, max_variety: 4, max_stack: 256, rate: 1 },
-        );
-        Self {
-            definitions,
-            catalog: BLOCKS.iter().map(|&(key,title,_)| (registry.get(key),title)).collect(),
-            states: AHashMap::new(),
-            names: ITEMS.iter().map(|&(name, ..)| (registry.get(name), name)).collect(),
-        }
+    pub(super) fn new(
+        catalog: Vec<(u16, String)>,
+        definitions: AHashMap<u16, AutomationInfo>,
+        names: AHashMap<u16, String>,
+    ) -> Self {
+        Self { catalog, definitions, names, states: AHashMap::new() }
     }
 }
 
 // event handler
 
-struct AutomationEventHandler;
+pub(super) struct AutomationEventHandler;
 
 impl EventHandler<BlockId> for AutomationEventHandler {
     fn on_insert(&self, flow: &mut Dataflow, id: BlockId) {
@@ -216,21 +166,6 @@ impl EventHandler<BlockId> for AutomationEventHandler {
 pub struct AutomationSystem;
 
 impl AutomationSystem {
-    pub fn register(builder: &mut core::ContextBuilder) {
-
-        for (name, title, image) in BLOCKS {
-            builder.add_block(name.into(), move |_| core::BlockInfo {
-                display_name: title.into(),
-                sprites: vec![core::SpriteInfo { images: vec![godot::prelude::load(image)], ..Default::default() }],
-                size: IVec2::ONE,
-                rendering_rect: core::Rect2::new(Vec2::ZERO, Vec2::ONE),
-                event_handler: core::EventHandler::new(AutomationEventHandler),
-                ..Default::default()
-            });
-        }
-        builder.add_resource(AutomationResource::new);
-    }
-
     pub fn process(flow: &mut Dataflow, ticks: u64) -> Result<(), DataflowError> {
         if ticks == 0 {
             return Ok(());
@@ -320,7 +255,7 @@ impl AutomationSystem {
                 let mut remaining = info.rate;
                 let mut stacks: Vec<_> =
                     flow.get_item_page(source)?.items.iter().filter(|v| names.contains_key(&v.archetype_id)).collect();
-                stacks.sort_unstable_by_key(|v| names[&v.archetype_id]);
+                stacks.sort_unstable_by(|a, b| names[&a.archetype_id].cmp(&names[&b.archetype_id]));
                 for stack in stacks {
                     let key = stack.archetype_id;
                     if receiver.process.as_ref().is_some_and(|p| !p.take.iter().any(|v| v.archetype_id == key))
@@ -359,6 +294,7 @@ impl AutomationSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use native_core::{self as core, Vec2};
     use native_core::dataflow::{
         Block, BlockFieldInfo, BlockInfo, DataflowInfo, EntityFieldInfo, EventHandlers, ItemInfo, ItemStorageInfo,
         TileFieldInfo,
@@ -366,22 +302,15 @@ mod tests {
     use std::rc::Rc;
 
     pub(super) fn world(size: IVec2, configure: impl FnOnce(&mut AutomationResource)) -> Dataflow {
-        let mut registry = core::Registry::new();
-        for (i, (key, ..)) in BLOCKS.iter().enumerate() {
-            registry.set(key.to_string(), i as u16);
-        }
-        for (i, (key, ..)) in ITEMS.iter().enumerate() {
-            registry.set(key.to_string(), i as u16);
-        }
-        let mut resource = AutomationResource::new(&registry);
+        let (blocks, items, mut resource) = crate::addon::content::automation_test_content();
         configure(&mut resource);
         let mut flow = Dataflow::new(DataflowInfo {
             tile_field: TileFieldInfo { tiles: vec![] },
             entity_field: EntityFieldInfo { entities: vec![] },
             block_field: BlockFieldInfo {
-                blocks: BLOCKS
+                blocks: blocks
                     .iter()
-                    .map(|(_, name, _)| BlockInfo {
+                    .map(|name| BlockInfo {
                         display_name: name.to_string(),
                         description: String::new(),
                         size,
@@ -392,15 +321,15 @@ mod tests {
                     .collect(),
             },
             item_storage: ItemStorageInfo {
-                items: ITEMS
-                    .iter()
-                    .map(|(_, name, ..)| ItemInfo { display_name: name.to_string(), description: String::new() })
+                items: items
+                    .into_iter()
+                    .map(|name| ItemInfo { display_name: name, description: String::new() })
                     .collect(),
             },
             event_handlers: EventHandlers {
                 tiles: vec![],
                 entities: vec![],
-                blocks: BLOCKS
+                blocks: blocks
                     .iter()
                     .map(|_| Rc::new(AutomationEventHandler) as Rc<dyn EventHandler<BlockId>>)
                     .collect(),

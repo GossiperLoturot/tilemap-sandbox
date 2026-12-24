@@ -8,16 +8,19 @@ var enabled := true
 var current_kind := -1
 
 func set_icons(icons: Dictionary):
-	for child in $Body.get_children():
-		if child is GridContainer:
-			child.icons = icons
+	for container in $Body.get_children():
+		if container is ScrollContainer:
+			container.get_node("Grid").icons = icons
+
+func grid(slot: int):
+	return get_node("Body/Slots%d/Grid" % slot)
 
 func _ready():
 	$Body/Header/Close.pressed.connect(closed.emit)
 	$Body/Header.gui_input.connect(drag)
-	$Body/Grid0.chosen.connect(func(id): transfer.emit(0,id))
-	if has_node("Body/Grid2"):
-		$Body/Grid2.chosen.connect(func(id): transfer.emit(2,id))
+	grid(0).chosen.connect(func(id): transfer.emit(0,id))
+	if has_node("Body/Slots2"):
+		grid(2).chosen.connect(func(id): transfer.emit(2,id))
 		$Body/Actions/Toggle.pressed.connect(func(): enabled_changed.emit(not enabled))
 		$Body/Actions/Remove.pressed.connect(dismantle.emit)
 
@@ -28,7 +31,7 @@ func drag(event):
 		position = (position + event.relative).clamp(Vector2.ZERO, (get_viewport_rect().size - size).max(Vector2.ZERO))
 
 func display(rows: Array, locked := false):
-	$Body/Grid0.display(rows,locked)
+	grid(0).display(rows,locked)
 
 func equipment(title, data):
 	enabled = data.enabled
@@ -39,15 +42,15 @@ func equipment(title, data):
 		configure_equipment(data)
 	$Body/Progress.value = data.elapsed
 	for i in data.slots:
-		get_node("Body/Grid%d" % i).display(data.slots[i], i == 1)
+		grid(i).display(data.slots[i], i == 1)
 
 func configure_equipment(data):
 	$Body/Progress.visible = data.ticks > 0
 	$Body/Progress.max_value = max(1,data.ticks)
 	$Body/Label0.text = "入力" if data.ticks else "保管"
 	for i in 3:
-		var grid = get_node("Body/Grid%d" % i)
-		grid.visible = data.slots.has(i)
-		get_node("Body/Label%d" % i).visible = grid.visible
+		var container = get_node("Body/Slots%d" % i)
+		container.visible = data.slots.has(i)
+		get_node("Body/Label%d" % i).visible = container.visible
 	reset_size()
 	position = position.clamp(Vector2.ZERO, (get_viewport_rect().size - size).max(Vector2.ZERO))

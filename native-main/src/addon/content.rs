@@ -1,0 +1,814 @@
+use ahash::AHashMap;
+use godot::classes::{FileAccess, Image, Resource, Texture2D, file_access::ModeFlags};
+use godot::prelude::*;
+use native_core::{self as core, ContextBuilder, IVec2, Rect2, Vec2, dataflow};
+use serde::Deserialize;
+
+use super::{
+    AnimalEventHandler, AnimalResource, DiscreteGenerator, Generator, GeneratorResource,
+    PlayerEventHandler, PlayerResource, PlayerSettings, PlayerSpawnResource, RandomGenerator,
+    WanderSettings,
+    automation::{AutomationEventHandler, AutomationInfo, AutomationResource, Port, ProcessInfo},
+    breakable::{BreakableResource, TileHarvest},
+    inventory::{CatalogEntry, InventoryResource},
+    item_entity::{DropSettings, ItemEntityEventHandler, ItemEntityResource},
+    particle::{ParticleEventHandler, ParticleResource, ParticleSettings},
+};
+
+const PATH: &str = "res://content/world.toml";
+type Result<T> = std::result::Result<T, String>;
+
+#[cfg(test)]
+const STANDARD: &str = include_str!("../../../content/world.toml");
+type Bounds = [[f32; 2]; 2];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Content {
+    tiles: Vec<TileDef>,
+    blocks: Vec<BlockDef>,
+    entities: Vec<EntityDef>,
+    items: Vec<ItemDef>,
+    #[serde(default)]
+    recipes: Vec<RecipeDef>,
+    #[serde(default)]
+    generators: Vec<GeneratorDef>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TileDef {
+    id: String,
+    display_name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    collision: bool,
+    sprites: Vec<SpriteDef>,
+    harvest: Option<TileHarvestDef>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlockDef {
+    id: String,
+    display_name: String,
+    #[serde(default)]
+    description: String,
+    size: [i32; 2],
+    rendering_rect: Bounds,
+    collision_rect: Option<Bounds>,
+    #[serde(default)]
+    y_sorting: bool,
+    sprites: Vec<SpriteDef>,
+    harvest: Option<BlockHarvestDef>,
+    automation: Option<AutomationDef>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntityDef {
+    id: String,
+    display_name: String,
+    #[serde(default)]
+    description: String,
+    rendering_rect: Bounds,
+    collision_rect: Option<Bounds>,
+    #[serde(default)]
+    y_sorting: bool,
+    sprites: Vec<SpriteDef>,
+    behavior: Option<Behavior>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ItemDef {
+    id: String,
+    display_name: String,
+    icon: String,
+    #[serde(default)]
+    description: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpriteDef {
+    images: Vec<String>,
+    #[serde(default)]
+    step_tick: u16,
+    #[serde(default, rename = "loop")]
+    is_loop: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Behavior {
+    Player(PlayerSettings),
+    Wander(WanderSettings),
+    ItemDrop(DropSettings),
+    BreakParticle(ParticleSettings),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StackDef {
+    item: String,
+    amount: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TileHarvestDef {
+    replacement: String,
+    drop: Option<StackDef>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlockHarvestDef {
+    drop: Option<StackDef>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AutomationDef {
+    input: Option<Port>,
+    output: Option<Port>,
+    recipe: Option<String>,
+    max_variety: u32,
+    max_stack: u32,
+    rate: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecipeDef {
+    id: String,
+    ticks: u32,
+    #[serde(default)]
+    take: Vec<StackDef>,
+    give: Vec<StackDef>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
+enum GeneratorDef {
+    PerCell { target: String, probability: f32 },
+    RandomEntity { target: String, density: f32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Tile,
+    Block,
+    Entity,
+    Item,
+    Recipe,
+}
+
+type Ids<'a> = AHashMap<&'a str, (Kind, u16)>;
+
+struct Resolved {
+    generators: Vec<Box<dyn Generator>>,
+    automation: AutomationResource,
+    inventory: InventoryResource,
+    harvest: BreakableResource,
+    player: (u16, PlayerSettings),
+    drop: (u16, DropSettings),
+    particle: (u16, ParticleSettings),
+}
+
+pub(crate) fn load_builder() -> Result<ContextBuilder> {
+    let load = || {
+        let mut file = FileAccess::open(PATH, ModeFlags::READ)
+            .ok_or_else(|| format!("open failed ({:?})", FileAccess::get_open_error()))?;
+        let length = i64::try_from(file.get_length()).map_err(|err| err.to_string())?;
+        let bytes = file.get_buffer(length);
+        require(
+            bytes.len() as u64 == length as u64,
+            "could not read the complete file",
+        )?;
+        let source = std::str::from_utf8(bytes.as_slice()).map_err(|err| err.to_string())?;
+        Content::parse(source)?.into_builder()
+    };
+    load().map_err(|err| format!("{PATH}: {err}"))
+}
+
+impl Content {
+    fn parse(source: &str) -> Result<Self> {
+        toml::from_str(source).map_err(|err| err.to_string())
+    }
+
+    fn ids(&self) -> Result<Ids<'_>> {
+        let mut ids = Ids::new();
+        add_ids(
+            &mut ids,
+            Kind::Tile,
+            self.tiles.iter().map(|v| v.id.as_str()),
+        )?;
+        add_ids(
+            &mut ids,
+            Kind::Block,
+            self.blocks.iter().map(|v| v.id.as_str()),
+        )?;
+        add_ids(
+            &mut ids,
+            Kind::Entity,
+            self.entities.iter().map(|v| v.id.as_str()),
+        )?;
+        add_ids(
+            &mut ids,
+            Kind::Item,
+            self.items.iter().map(|v| v.id.as_str()),
+        )?;
+        add_ids(
+            &mut ids,
+            Kind::Recipe,
+            self.recipes.iter().map(|v| v.id.as_str()),
+        )?;
+        Ok(ids)
+    }
+
+    fn resolve(&self) -> Result<Resolved> {
+        let ids = self.ids()?;
+        let mut harvest = BreakableResource {
+            tiles: AHashMap::new(),
+            blocks: AHashMap::new(),
+        };
+
+        for tile in &self.tiles {
+            let (_, id) = ids[tile.id.as_str()];
+            validate_sprites(&tile.id, &tile.sprites, 1)?;
+            if let Some(info) = &tile.harvest {
+                let replacement = lookup(&ids, &info.replacement, Kind::Tile, &tile.id)?;
+                let drop = resolve_drop(&ids, info.drop.as_ref(), &tile.id)?;
+                harvest.tiles.insert(id, TileHarvest { replacement, drop });
+            }
+        }
+
+        let recipes = self
+            .recipes
+            .iter()
+            .map(|recipe| recipe.resolve(&ids))
+            .collect::<Result<Vec<_>>>()?;
+        let mut catalog = Vec::new();
+        let mut definitions = AHashMap::new();
+        for block in &self.blocks {
+            let (_, id) = ids[block.id.as_str()];
+            require(
+                block.size.iter().all(|&n| n > 0),
+                format!("{}: size must be positive", block.id),
+            )?;
+            validate_geometry(&block.id, block.rendering_rect, block.collision_rect)?;
+            validate_sprites(&block.id, &block.sprites, 1)?;
+            if let Some(info) = &block.harvest {
+                require(
+                    block.automation.is_none(),
+                    format!(
+                        "{}: a block cannot define both harvest and automation",
+                        block.id
+                    ),
+                )?;
+                harvest
+                    .blocks
+                    .insert(id, resolve_drop(&ids, info.drop.as_ref(), &block.id)?);
+            }
+            if let Some(settings) = &block.automation {
+                let info = settings.resolve(&ids, &recipes, &block.id, block.size)?;
+                catalog.push((id, block.display_name.clone()));
+                definitions.insert(id, info);
+            }
+        }
+
+        let mut player = None;
+        let mut drop = None;
+        let mut particle = None;
+        for entity in &self.entities {
+            let (_, id) = ids[entity.id.as_str()];
+            validate_geometry(&entity.id, entity.rendering_rect, entity.collision_rect)?;
+            let min_sprites = match entity.behavior {
+                Some(Behavior::Player(settings)) => {
+                    require(
+                        settings.spawn.iter().all(|v| v.is_finite())
+                            && positive(settings.speed)
+                            && settings.max_variety > 0
+                            && settings.max_stack > 0,
+                        format!(
+                            "{}: invalid player spawn, speed or inventory limits",
+                            entity.id
+                        ),
+                    )?;
+                    unique_role(&mut player, (id, settings), &entity.id, "player")?;
+                    4
+                }
+                Some(Behavior::Wander(settings)) => {
+                    require(
+                        positive(settings.speed)
+                            && valid_range(settings.rest_seconds)
+                            && valid_range(settings.distance),
+                        format!("{}: invalid wander speed or range", entity.id),
+                    )?;
+                    2
+                }
+                Some(Behavior::ItemDrop(settings)) => {
+                    require(
+                        positive(settings.attraction_radius)
+                            && positive(settings.attraction_speed)
+                            && positive(settings.pickup_radius)
+                            && settings.pickup_radius <= settings.attraction_radius,
+                        format!("{}: invalid attraction or pickup settings", entity.id),
+                    )?;
+                    unique_role(&mut drop, (id, settings), &entity.id, "item_drop")?;
+                    1
+                }
+                Some(Behavior::BreakParticle(settings)) => {
+                    require(
+                        positive(settings.lifetime_seconds) && positive(settings.scatter_density),
+                        format!("{}: invalid particle lifetime or density", entity.id),
+                    )?;
+                    unique_role(&mut particle, (id, settings), &entity.id, "break_particle")?;
+                    1
+                }
+                None => 1,
+            };
+            validate_sprites(&entity.id, &entity.sprites, min_sprites)?;
+        }
+
+        let mut names = AHashMap::new();
+        let mut entries = Vec::new();
+        for item in &self.items {
+            let (_, id) = ids[item.id.as_str()];
+            validate_path(&item.id, &item.icon)?;
+            names.insert(id, item.id.clone());
+            entries.push(CatalogEntry {
+                id,
+                icon: item.icon.clone(),
+            });
+        }
+
+        let generators = self
+            .generators
+            .iter()
+            .enumerate()
+            .map(|(i, generator)| generator.resolve(&ids, self, i))
+            .collect::<Result<_>>()?;
+        Ok(Resolved {
+            generators,
+            automation: AutomationResource::new(catalog, definitions, names),
+            inventory: InventoryResource(entries),
+            harvest,
+            player: player.ok_or("missing entity with player behavior")?,
+            drop: drop.ok_or("missing entity with item_drop behavior")?,
+            particle: particle.ok_or("missing entity with break_particle behavior")?,
+        })
+    }
+
+    fn into_builder(self) -> Result<ContextBuilder> {
+        let resolved = self.resolve()?;
+        let mut builder = ContextBuilder::new();
+        for tile in self.tiles {
+            let sprites = load_sprites(&tile.id, tile.sprites)?;
+            builder.add_tile(tile.id, move |_| core::TileInfo {
+                display_name: tile.display_name,
+                description: tile.description,
+                collision: tile.collision,
+                sprites,
+                ..Default::default()
+            });
+        }
+        for block in self.blocks {
+            let sprites = load_sprites(&block.id, block.sprites)?;
+            let event_handler = if block.automation.is_some() {
+                core::EventHandler::new(AutomationEventHandler)
+            } else {
+                core::EventHandler::default()
+            };
+            builder.add_block(block.id, move |_| core::BlockInfo {
+                display_name: block.display_name,
+                description: block.description,
+                sprites,
+                size: IVec2::from_array(block.size),
+                rendering_rect: rect(block.rendering_rect),
+                collision_rect: block.collision_rect.map(rect),
+                y_sorting: block.y_sorting,
+                event_handler,
+            });
+        }
+        for entity in self.entities {
+            let sprites = load_sprites(&entity.id, entity.sprites)?;
+            let event_handler = match entity.behavior {
+                Some(Behavior::Player(_)) => core::EventHandler::new(PlayerEventHandler),
+                Some(Behavior::Wander(settings)) => {
+                    core::EventHandler::new(AnimalEventHandler(settings))
+                }
+                Some(Behavior::ItemDrop(_)) => core::EventHandler::new(ItemEntityEventHandler),
+                Some(Behavior::BreakParticle(_)) => core::EventHandler::new(ParticleEventHandler),
+                None => core::EventHandler::default(),
+            };
+            builder.add_entity(entity.id, move |_| core::EntityInfo {
+                display_name: entity.display_name,
+                description: entity.description,
+                sprites,
+                rendering_rect: rect(entity.rendering_rect),
+                collision_rect: entity.collision_rect.map(rect),
+                y_sorting: entity.y_sorting,
+                event_handler,
+            });
+        }
+        for item in self.items {
+            let icon = try_load::<Resource>(&item.icon)
+                .map_err(|err| format!("{}: cannot load icon {}: {err}", item.id, item.icon))?;
+            require(
+                icon.clone().try_cast::<Image>().is_ok() || icon.try_cast::<Texture2D>().is_ok(),
+                format!(
+                    "{}: icon {} must be an Image or Texture2D",
+                    item.id, item.icon
+                ),
+            )?;
+            builder.add_item(item.id, move |_| core::ItemInfo {
+                display_name: item.display_name,
+                description: item.description,
+            });
+        }
+
+        let Resolved {
+            generators,
+            automation,
+            inventory,
+            harvest,
+            player,
+            drop,
+            particle,
+        } = resolved;
+        builder.add_resource(move |_| GeneratorResource::new(generators));
+        builder.add_resource(move |_| automation);
+        builder.add_resource(move |_| inventory);
+        builder.add_resource(move |_| harvest);
+        builder.add_resource(move |_| PlayerResource::new(player.1));
+        builder.add_resource(move |_| PlayerSpawnResource {
+            archetype_id: player.0,
+            coord: Vec2::from_array(player.1.spawn),
+        });
+        builder.add_resource(|_| AnimalResource::new());
+        builder.add_resource(move |_| ItemEntityResource::new(drop.0, drop.1));
+        builder.add_resource(move |_| ParticleResource::new(particle.0, particle.1));
+        Ok(builder)
+    }
+}
+
+impl RecipeDef {
+    fn resolve(&self, ids: &Ids<'_>) -> Result<ProcessInfo> {
+        require(
+            self.ticks > 0 && !self.give.is_empty(),
+            format!(
+                "{}: a recipe needs positive ticks and at least one output",
+                self.id
+            ),
+        )?;
+        let resolve = |stacks: &[StackDef]| {
+            stacks
+                .iter()
+                .map(|stack| stack.resolve(ids, &self.id))
+                .collect::<Result<Vec<_>>>()
+        };
+        let take = resolve(&self.take)?;
+        let give = resolve(&self.give)?;
+        let mut kinds = ahash::AHashSet::new();
+        require(
+            take.iter()
+                .chain(&give)
+                .all(|item| kinds.insert(item.archetype_id)),
+            format!(
+                "{}: each item must occur only once across the recipe inputs and outputs",
+                self.id
+            ),
+        )?;
+        Ok(ProcessInfo {
+            ticks: self.ticks,
+            take,
+            give,
+        })
+    }
+}
+
+impl AutomationDef {
+    fn resolve(
+        &self,
+        ids: &Ids<'_>,
+        recipes: &[ProcessInfo],
+        owner: &str,
+        size: [i32; 2],
+    ) -> Result<AutomationInfo> {
+        let process = self
+            .recipe
+            .as_deref()
+            .map(|key| {
+                lookup(ids, key, Kind::Recipe, owner).map(|id| recipes[usize::from(id)].clone())
+            })
+            .transpose()?;
+        require(
+            self.input.is_none()
+                || !process
+                    .as_ref()
+                    .is_some_and(|recipe| recipe.take.is_empty()),
+            format!("{owner}: an input port requires an input inventory"),
+        )?;
+        let info = AutomationInfo {
+            input: self.input,
+            output: self.output,
+            process,
+            max_variety: self.max_variety,
+            max_stack: self.max_stack,
+            rate: self.rate,
+        };
+        require(
+            info.valid(IVec2::from_array(size)),
+            format!("{owner}: invalid ports, rate or inventory limits for this recipe"),
+        )?;
+        Ok(info)
+    }
+}
+
+impl StackDef {
+    fn resolve(&self, ids: &Ids<'_>, owner: &str) -> Result<dataflow::Item> {
+        require(
+            self.amount > 0,
+            format!("{owner}: amount for {} must be positive", self.item),
+        )?;
+        let archetype_id = lookup(ids, &self.item, Kind::Item, owner)?;
+        Ok(dataflow::Item {
+            archetype_id,
+            amount: self.amount,
+        })
+    }
+}
+
+impl GeneratorDef {
+    fn resolve(
+        &self,
+        ids: &Ids<'_>,
+        content: &Content,
+        index: usize,
+    ) -> Result<Box<dyn Generator>> {
+        let owner = format!("generators[{}]", index + 1);
+        match self {
+            Self::PerCell {
+                target,
+                probability,
+            } => {
+                require(
+                    (0.0..=1.0).contains(probability),
+                    format!("{owner}: probability must be between 0 and 1"),
+                )?;
+                let Some(&(kind @ (Kind::Tile | Kind::Block), archetype_id)) =
+                    ids.get(target.as_str())
+                else {
+                    return Err(format!(
+                        "{owner}: expected a tile or block ID, got {target}"
+                    ));
+                };
+                Ok(Box::new(DiscreteGenerator {
+                    probability: *probability,
+                    sample_fn: move |flow: &mut dataflow::Dataflow, coord| {
+                        if kind == Kind::Tile {
+                            let _ = flow.insert_tile(dataflow::Tile {
+                                archetype_id,
+                                coord,
+                                ..Default::default()
+                            });
+                        } else {
+                            let _ = flow.insert_block(dataflow::Block {
+                                archetype_id,
+                                coord,
+                                ..Default::default()
+                            });
+                        }
+                    },
+                }))
+            }
+            Self::RandomEntity { target, density } => {
+                require(
+                    (0.0..=1.0).contains(density),
+                    format!("{owner}: density must be between 0 and 1"),
+                )?;
+                let archetype_id = lookup(ids, target, Kind::Entity, &owner)?;
+                require(
+                    matches!(
+                        content.entities[usize::from(archetype_id)].behavior,
+                        None | Some(Behavior::Wander(_))
+                    ),
+                    format!("{owner}: {target} requires a special spawn system"),
+                )?;
+                Ok(Box::new(RandomGenerator {
+                    probability: *density,
+                    sample_fn: move |flow: &mut dataflow::Dataflow, coord| {
+                        let _ = flow.insert_entity(dataflow::Entity {
+                            archetype_id,
+                            coord,
+                            ..Default::default()
+                        });
+                    },
+                }))
+            }
+        }
+    }
+}
+
+fn require(valid: bool, reason: impl Into<String>) -> Result<()> {
+    if valid { Ok(()) } else { Err(reason.into()) }
+}
+
+fn add_ids<'a>(ids: &mut Ids<'a>, kind: Kind, keys: impl Iterator<Item = &'a str>) -> Result<()> {
+    for (index, key) in keys.enumerate() {
+        require(!key.trim().is_empty(), format!("empty {kind:?} ID"))?;
+        let id = u16::try_from(index).map_err(|_| format!("too many {kind:?} definitions"))?;
+        require(id < u16::MAX, format!("too many {kind:?} definitions"))?;
+        require(
+            ids.insert(key, (kind, id)).is_none(),
+            format!("duplicate ID {key}"),
+        )?;
+    }
+    Ok(())
+}
+
+fn lookup(ids: &Ids<'_>, key: &str, kind: Kind, owner: &str) -> Result<u16> {
+    match ids.get(key) {
+        Some(&(actual, id)) if actual == kind => Ok(id),
+        _ => Err(format!("{owner}: expected a {kind:?} ID, got {key}")),
+    }
+}
+
+fn resolve_drop(
+    ids: &Ids<'_>,
+    stack: Option<&StackDef>,
+    owner: &str,
+) -> Result<Option<dataflow::Item>> {
+    stack.map(|stack| stack.resolve(ids, owner)).transpose()
+}
+
+fn unique_role<T>(slot: &mut Option<T>, value: T, owner: &str, role: &str) -> Result<()> {
+    require(
+        slot.replace(value).is_none(),
+        format!("{owner}: duplicate {role} behavior"),
+    )
+}
+
+fn positive(value: f32) -> bool {
+    value.is_finite() && value > 0.0
+}
+
+fn valid_range([min, max]: [f32; 2]) -> bool {
+    min >= 0.0 && max.is_finite() && positive(max - min)
+}
+
+fn rect([min, max]: Bounds) -> Rect2 {
+    Rect2::new(Vec2::from_array(min), Vec2::from_array(max))
+}
+
+fn validate_geometry(id: &str, rendering: Bounds, collision: Option<Bounds>) -> Result<()> {
+    let check = |field: &str, bounds| {
+        require(
+            rect(bounds).size().to_array().into_iter().all(positive),
+            format!("{id}: {field} needs finite coordinates with min < max"),
+        )
+    };
+    check("rendering_rect", rendering)?;
+    if let Some(bounds) = collision {
+        check("collision_rect", bounds)?;
+    }
+    Ok(())
+}
+
+fn validate_path(id: &str, path: &str) -> Result<()> {
+    require(
+        path.strip_prefix("res://")
+            .is_some_and(|path| !path.is_empty()),
+        format!("{id}: image path must start with res:// ({path})"),
+    )
+}
+
+fn validate_sprites(id: &str, sprites: &[SpriteDef], min: usize) -> Result<()> {
+    require(
+        sprites.len() >= min,
+        format!("{id}: expected at least {min} sprite variants"),
+    )?;
+    for sprite in sprites {
+        require(
+            !sprite.images.is_empty() && (sprite.images.len() == 1 || sprite.step_tick > 0),
+            format!(
+                "{id}: each sprite needs frames and multi-frame sprites need a positive step_tick"
+            ),
+        )?;
+        for path in &sprite.images {
+            validate_path(id, path)?;
+        }
+    }
+    Ok(())
+}
+
+fn load_sprites(id: &str, sprites: Vec<SpriteDef>) -> Result<Vec<core::SpriteInfo>> {
+    sprites
+        .into_iter()
+        .map(|sprite| {
+            let images = sprite
+                .images
+                .into_iter()
+                .map(|path| {
+                    let image = try_load::<Image>(&path)
+                        .map_err(|err| format!("{id}: cannot load sprite {path}: {err}"))?;
+                    require(
+                        !image.is_empty() && !image.is_compressed(),
+                        format!("{id}: sprite {path} must be an uncompressed, nonempty Image"),
+                    )?;
+                    let max = core::view::MAX_SPRITE_FRAME_SIZE;
+                    require(
+                        u32::try_from(image.get_width()).is_ok_and(|width| width <= max)
+                            && u32::try_from(image.get_height()).is_ok_and(|height| height <= max),
+                        format!("{id}: sprite {path} exceeds the {max}×{max} frame size limit"),
+                    )?;
+                    Ok(image)
+                })
+                .collect::<Result<_>>()?;
+            Ok(core::SpriteInfo {
+                images,
+                step_tick: sprite.step_tick,
+                is_loop: sprite.is_loop,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub(super) fn automation_test_content() -> (Vec<String>, Vec<String>, AutomationResource) {
+    let mut content = Content::parse(STANDARD).unwrap();
+    content.blocks.retain(|block| block.automation.is_some());
+    content.generators.clear();
+    let resource = content.resolve().unwrap().automation;
+    let blocks = content
+        .blocks
+        .into_iter()
+        .map(|block| block.display_name)
+        .collect();
+    let items = content
+        .items
+        .into_iter()
+        .map(|item| item.display_name)
+        .collect();
+    (blocks, items, resource)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_content_resolves() {
+        let content = Content::parse(STANDARD).unwrap();
+        let resolved = content.resolve().unwrap();
+        assert_eq!(resolved.generators.len(), 8);
+        assert_eq!(resolved.automation.catalog.len(), 4);
+        assert_eq!(resolved.harvest.tiles.len(), 1);
+        assert_eq!(resolved.harvest.blocks.len(), 5);
+        assert_eq!(resolved.inventory.0.len(), 6);
+    }
+
+    #[test]
+    fn invalid_content_identifies_the_field_or_definition() {
+        for (old, new, error) in [
+            (
+                "id = \"tile_grass\"",
+                "id = \"tile_dirt\"",
+                "duplicate ID tile_dirt",
+            ),
+            (
+                "replacement = \"tile_dirt\"",
+                "replacement = \"item_grass\"",
+                "tile_grass",
+            ),
+            ("kind = \"wander\"", "kind = \"invalid\"", "invalid"),
+            (
+                "rest_seconds = [1.0, 4.0]",
+                "rest_seconds = [4.0, 1.0]",
+                "entity_pig",
+            ),
+            (
+                "direction = \"west\", offset = 0",
+                "direction = \"west\", offset = 1",
+                "demo:belt",
+            ),
+            (
+                "item = \"demo:ingot\"",
+                "item = \"tile_grass\"",
+                "smelt_iron",
+            ),
+            ("probability = 0.75", "probability = nan", "generators[1]"),
+        ] {
+            let source = STANDARD.replacen(old, new, 1);
+            let err = Content::parse(&source)
+                .and_then(|content| content.resolve())
+                .err()
+                .unwrap();
+            assert!(err.contains(error), "{err}");
+        }
+    }
+}

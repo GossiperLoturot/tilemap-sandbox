@@ -12,17 +12,26 @@ pub struct PlayerResource {
     current: Option<dataflow::EntityId>,
     input: Option<Vec2>,
     state: PlayerState,
-    move_speed: f32,
+    settings: PlayerSettings,
     reverse: bool,
 }
 
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PlayerSettings {
+    pub spawn: [f32; 2],
+    pub speed: f32,
+    pub max_variety: u32,
+    pub max_stack: u32,
+}
+
 impl PlayerResource {
-    pub fn new() -> Self {
+    pub(super) fn new(settings: PlayerSettings) -> Self {
         Self {
             current: Default::default(),
             input: Default::default(),
             state: PlayerState::Wait,
-            move_speed: 2.0,
+            settings,
             reverse: false,
         }
     }
@@ -46,8 +55,8 @@ impl dataflow::EventHandler<dataflow::EntityId> for PlayerEventHandler {
 
         dataflow.insert_inventory(dataflow::Inventory {
             owner: dataflow::InventoryOwner::Entity(id, 0),
-            max_variety: 32,
-            max_stack: 64,
+            max_variety: resource.settings.max_variety,
+            max_stack: resource.settings.max_stack,
         }).unwrap();
     }
 
@@ -90,7 +99,7 @@ impl PlayerSystem {
             let is_move = input.length_squared() > f32::EPSILON;
 
             if is_move {
-                let new_coord = entity.coord + resource.move_speed * input * delta_secs;
+                let new_coord = entity.coord + resource.settings.speed * input * delta_secs;
 
                 entity.coord = new_coord;
 
@@ -140,7 +149,8 @@ impl PlayerSystem {
 // spawn mod
 
 pub struct PlayerSpawnResource {
-    pub archetype_id: u16
+    pub archetype_id: u16,
+    pub coord: Vec2,
 }
 
 impl dataflow::Resource for PlayerSpawnResource {}
@@ -154,6 +164,7 @@ impl PlayerSpawnSystem {
 
         dataflow.insert_entity(dataflow::Entity {
             archetype_id: resource.archetype_id,
+            coord: resource.coord,
             ..Default::default()
         })?;
 
@@ -197,7 +208,7 @@ impl From<dataflow::DataflowError> for PlayerError {
 
 #[cfg(test)]
 mod tests {
-    use super::{PlayerEventHandler, PlayerResource};
+    use super::{PlayerEventHandler, PlayerResource, PlayerSettings};
     use native_core::{dataflow::*, Rect2, Vec2};
 
     #[test]
@@ -222,7 +233,7 @@ mod tests {
                 entities: vec![std::rc::Rc::new(PlayerEventHandler)],
             },
         });
-        flow.insert_resources(PlayerResource::new()).unwrap();
+        flow.insert_resources(PlayerResource::new(PlayerSettings { spawn: [0.0; 2], speed: 2.0, max_variety: 32, max_stack: 64 })).unwrap();
 
         let player = flow.insert_entity(Entity::default()).unwrap();
         let inventory_id = flow.get_entity_inventory(player, 0).unwrap();

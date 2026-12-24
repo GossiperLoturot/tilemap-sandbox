@@ -7,7 +7,11 @@ var icons := {}
 var previous: Array = []
 
 func _ready():
-	for i in capacity:
+	_add_slots(capacity)
+	get_parent().custom_minimum_size.y = get_combined_minimum_size().y
+
+func _add_slots(count: int):
+	while get_child_count() < count:
 		var slot = SLOT.instantiate()
 		add_child(slot)
 		slot.pressed.connect(func(): chosen.emit(slot.get_meta("item")))
@@ -16,8 +20,10 @@ func display(rows: Array, locked := false):
 	if previous == [rows, locked]:
 		return
 	previous = [rows, locked]
-	for i in capacity:
+	_add_slots(rows.size())
+	for i in get_child_count():
 		var slot = get_child(i)
+		slot.visible = i < maxi(capacity, rows.size())
 		slot.disabled = locked or i >= rows.size()
 		if i >= rows.size():
 			slot.icon = null

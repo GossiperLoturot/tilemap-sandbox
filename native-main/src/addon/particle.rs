@@ -1,19 +1,27 @@
 use ahash::AHashMap;
-use godot::prelude::load;
-use native_core::{self as core, Rect2, Vec2, dataflow::*};
+use native_core::{Rect2, Vec2, dataflow::*};
 use rand::RngExt;
 
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ParticleSettings {
+    pub lifetime_seconds: f32,
+    pub scatter_density: f32,
+}
+
 pub(super) struct ParticleResource {
-    archetype_id: u16,
+    settings: ParticleSettings,
+    pub(super) archetype_id: u16,
     pub(super) particles: AHashMap<EntityId, f32>,
 }
 
 impl Resource for ParticleResource {}
 
 impl ParticleResource {
-    pub(super) fn new(archetype_id: u16) -> Self {
+    pub(super) fn new(archetype_id: u16, settings: ParticleSettings) -> Self {
         Self {
             archetype_id,
+            settings,
             particles: Default::default(),
         }
     }
@@ -33,26 +41,6 @@ impl EventHandler<EntityId> for ParticleEventHandler {
 
 pub struct ParticleSystem;
 impl ParticleSystem {
-    pub fn register(b: &mut core::ContextBuilder) {
-        const KEY: &str = "entity_particle";
-        b.add_entity(KEY.into(), |_| core::EntityInfo {
-            display_name: KEY.into(),
-            sprites: vec![core::SpriteInfo {
-                images: vec![
-                    load("res://images/break_0.webp"),
-                    load("res://images/break_1.webp"),
-                ],
-                step_tick: 4,
-                is_loop: false,
-            }],
-            rendering_rect: Rect2::new(Vec2::splat(-1.0), Vec2::splat(1.0)),
-            y_sorting: true,
-            event_handler: core::EventHandler::new(ParticleEventHandler),
-            ..Default::default()
-        });
-        b.add_resource(|reg| ParticleResource::new(reg.get(KEY)));
-    }
-
     pub(super) fn spawn(f: &mut Dataflow, coord: Vec2) -> Result<EntityId, DataflowError> {
         let cell = f.find_resources::<ParticleResource>()?;
         let mut resource = cell.borrow_mut()?;
@@ -62,13 +50,16 @@ impl ParticleSystem {
             tick: f.get_tick() as u32,
             ..Default::default()
         })?;
-        resource.particles.insert(id, 0.333);
+        let lifetime = resource.settings.lifetime_seconds;
+        resource.particles.insert(id, lifetime);
         Ok(id)
     }
 
     pub(super) fn scatter(f: &mut Dataflow, rect: Rect2) {
         // Cover the full sprite, including the canopy beyond a tree's footprint.
-        let count = (rect.size().element_product() / 4.0).ceil() as usize;
+        let cell = f.find_resources::<ParticleResource>().unwrap();
+        let density = cell.borrow().unwrap().settings.scatter_density;
+        let count = (rect.size().element_product() * density).ceil() as usize;
         let mut rng = rand::rng();
         for _ in 0..count {
             let position = Vec2::new(

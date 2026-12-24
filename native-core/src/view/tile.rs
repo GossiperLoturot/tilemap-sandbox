@@ -72,7 +72,6 @@ pub struct TileField {
 
 impl TileField {
     const PAGE_CAPACITY: usize = 512;
-    const ATLAS_WIDTH: usize = 1024;
     const COORD_BUFFER_WIDTH: usize = 1024;
     const BUFFER_LEN: usize = 1024;
 
@@ -128,8 +127,8 @@ impl TileField {
             });
         }
         let atlas_output = image_atlas::image::create_atlas(&image_atlas::image::AtlasDescriptor {
-            size: Self::ATLAS_WIDTH as u32,
-            mip: image_atlas::image::AtlasMipOption::NoMip(image_atlas::image::AtlasPadding::Padding(1)),
+            size: super::SPRITE_ATLAS_WIDTH,
+            mip: image_atlas::image::AtlasMipOption::NoMip(image_atlas::image::AtlasPadding::Padding(super::SPRITE_ATLAS_PADDING)),
             entries: &atlas_inputs,
             algorithm: image_atlas::image::AtlasAlgorithm::Offline,
         })
@@ -140,8 +139,8 @@ impl TileField {
             let image = &texture.mip_maps[0];
 
             let image = godot::classes::Image::create_from_data(
-                Self::ATLAS_WIDTH as i32,
-                Self::ATLAS_WIDTH as i32,
+                super::SPRITE_ATLAS_WIDTH as i32,
+                super::SPRITE_ATLAS_WIDTH as i32,
                 false,
                 godot::classes::image::Format::RGBA8,
                 &godot::builtin::PackedByteArray::from(image.to_vec()),

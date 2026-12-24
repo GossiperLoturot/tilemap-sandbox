@@ -35,6 +35,7 @@ pub struct EntityFieldInfo {
 
 #[derive(Debug, Clone)]
 pub struct EntityArchetype {
+    pub display_name: String,
     pub collision_rect: Option<Rect2>,
     pub hint_rect: Rect2,
     pub broad_rect: IRect2,
@@ -109,6 +110,7 @@ impl EntityField {
 
             bounds = bounds.maximum(broad_rect);
             archetypes.push(EntityArchetype {
+                display_name: entity.display_name,
                 collision_rect: entity.collision_rect,
                 hint_rect: entity.hint_rect,
                 broad_rect,

@@ -1,17 +1,14 @@
-use super::{BreakableSystem, item_entity::ItemEntityResource};
-use ahash::AHashMap;
+use super::{
+    breakable::{BreakableResource, TileHarvest},
+    item_entity::ItemEntityResource,
+    particle::ParticleResource,
+};
 use godot::prelude::{VarDictionary, Vector2, vdict};
-use native_core::{self as core, Rect2, Vec2, dataflow::*};
-
-struct SelectionResource {
-    actors: AHashMap<u16, &'static str>,
-}
-
-impl Resource for SelectionResource {}
+use native_core::{Rect2, Vec2, dataflow::*};
 
 pub(super) enum Target {
-    Grass(TileId),
-    Block(BlockId, Option<u16>),
+    Tile(TileId, TileHarvest),
+    Block(BlockId, Option<Item>),
     View,
 }
 
@@ -23,37 +20,24 @@ pub(super) struct Selection {
 
 pub struct SelectionSystem;
 impl SelectionSystem {
-    pub fn register(b: &mut core::ContextBuilder) {
-        b.add_resource(|reg| SelectionResource {
-            actors: [
-                ("entity_player", "プレイヤー"),
-                ("entity_cow", "牛"),
-                ("entity_chicken", "鶏"),
-                ("entity_sheep", "羊"),
-                ("entity_pig", "豚"),
-                ("entity_bird", "鳥"),
-            ]
-            .into_iter()
-            .map(|(k, n)| (reg.get(k), n))
-            .collect(),
-        });
-    }
-
     pub(super) fn select(f: &Dataflow, mode: i32, p: Vec2) -> Option<Selection> {
         let c = p.floor().as_ivec2();
         match mode {
             1 => {
                 let id = *f.find_tile_with_point(c)?;
                 let t = f.get_tile(id).ok()?;
-                let grass = BreakableSystem::is_grass(f, t.archetype_id);
+                let archetype = f.get_tile_archetype(t.archetype_id).ok()?;
+                let harvest = f.find_resources::<BreakableResource>().ok()?;
+                let target = harvest
+                    .borrow()
+                    .ok()?
+                    .tiles
+                    .get(&t.archetype_id)
+                    .map_or(Target::View, |info| Target::Tile(id, info.clone()));
                 Some(Selection {
-                    title: if grass { "草地" } else { "土" }.into(),
+                    title: archetype.display_name.clone(),
                     rect: Rect2::new(c.as_vec2(), c.as_vec2() + Vec2::ONE),
-                    target: if grass {
-                        Target::Grass(id)
-                    } else {
-                        Target::View
-                    },
+                    target,
                 })
             }
             2 => {
@@ -61,56 +45,46 @@ impl SelectionSystem {
                     .find_block_with_point(c)
                     .or_else(|| f.find_block_with_hint_point(p).min())?;
                 let b = f.get_block(id).ok()?;
-                let rect = f
-                    .get_block_archetype(b.archetype_id)
+                let archetype = f.get_block_archetype(b.archetype_id).ok()?;
+                let harvest = f.find_resources::<BreakableResource>().ok()?;
+                let target = harvest
+                    .borrow()
                     .ok()?
-                    .hint_rect(b.coord);
-                let (title, target) = if let Some(info) = BreakableSystem::block(f, b.archetype_id)
-                {
-                    (info.name, Target::Block(id, info.drop_item))
-                } else {
-                    let defs = f
-                        .find_resources::<super::automation::AutomationResource>()
-                        .ok()?;
-                    let name = defs
-                        .borrow()
-                        .ok()?
-                        .catalog
-                        .iter()
-                        .find(|(k, _)| *k == b.archetype_id)?
-                        .1;
-                    (name, Target::View)
-                };
+                    .blocks
+                    .get(&b.archetype_id)
+                    .map_or(Target::View, |drop| Target::Block(id, drop.clone()));
                 Some(Selection {
-                    title: title.into(),
-                    rect,
+                    title: archetype.display_name.clone(),
+                    rect: archetype.hint_rect(b.coord),
                     target,
                 })
             }
             3 => {
-                let actors = f.find_resources::<SelectionResource>().ok()?;
-                let actors = actors.borrow().ok()?;
                 let drops = f.find_resources::<ItemEntityResource>().ok()?;
                 let drops = drops.borrow().ok()?;
+                let particles = f.find_resources::<ParticleResource>().ok()?;
+                let particle_kind = particles.borrow().ok()?.archetype_id;
                 f.find_entity_with_hint_point(p)
                     .filter_map(|id| {
                         let e = f.get_entity(*id).ok()?;
+                        let archetype = f.get_entity_archetype(e.archetype_id).ok()?;
                         let title = if let Some(item) = drops.drops.get(id) {
                             f.get_item_archetype(item.archetype_id)
                                 .ok()?
                                 .display_name
                                 .clone()
+                        } else if e.archetype_id == particle_kind
+                            || e.archetype_id == drops.archetype_id
+                        {
+                            return None;
                         } else {
-                            actors.actors.get(&e.archetype_id)?.to_string()
+                            archetype.display_name.clone()
                         };
                         Some((
                             e.coord.distance_squared(p),
                             Selection {
                                 title,
-                                rect: f
-                                    .get_entity_archetype(e.archetype_id)
-                                    .ok()?
-                                    .hint_rect(e.coord),
+                                rect: archetype.hint_rect(e.coord),
                                 target: Target::View,
                             },
                         ))

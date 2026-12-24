@@ -14,6 +14,9 @@ pub struct DiscreteGenerator<F> where F: Fn(&mut dataflow::Dataflow, IVec2) {
 
 impl<F> Generator for DiscreteGenerator<F> where F: Fn(&mut dataflow::Dataflow, IVec2)  {
     fn generate(&self, dataflow: &mut dataflow::Dataflow, broad_rect: IRect2) {
+        if self.probability == 0.0 {
+            return;
+        }
         let rng = &mut rand::rng();
 
         for y in broad_rect.min.y..broad_rect.max.y {

@@ -61,38 +61,25 @@ theme_override_constants/icon_max_width = 22
 text = "エンティティ"
 icon = ExtResource("8")
 
-[node name="Hotbar" type="HBoxContainer" parent="." unique_id=884716385]
+[node name="Hotbar" type="ScrollContainer" parent="." unique_id=884716385]
 layout_mode = 0
-anchor_left = 0.5
 anchor_top = 1.0
-anchor_right = 0.5
+anchor_right = 1.0
 anchor_bottom = 1.0
-offset_top = -16.0
+offset_left = 16.0
+offset_top = -60.0
+offset_right = -16.0
 offset_bottom = -16.0
-grow_horizontal = 2
 grow_vertical = 0
+vertical_scroll_mode = 0
 
-[node name="Button0" type="Button" parent="Hotbar" unique_id=1944910747]
+[node name="Buttons" type="HBoxContainer" parent="Hotbar"]
 layout_mode = 2
-focus_mode = 0
-text = "1"
+size_flags_horizontal = 3
+size_flags_vertical = 4
+alignment = 1
 
-[node name="Button1" type="Button" parent="Hotbar" unique_id=1323724181]
-layout_mode = 2
-focus_mode = 0
-text = "2"
-
-[node name="Button2" type="Button" parent="Hotbar" unique_id=304613168]
-layout_mode = 2
-focus_mode = 0
-text = "3"
-
-[node name="Button3" type="Button" parent="Hotbar" unique_id=308229310]
-layout_mode = 2
-focus_mode = 0
-text = "4"
-
-[node name="Button4" type="Button" parent="Hotbar" unique_id=729909554]
+[node name="Inventory" type="Button" parent="Hotbar/Buttons" unique_id=729909554]
 layout_mode = 2
 focus_mode = 0
 text = "E  所持品"

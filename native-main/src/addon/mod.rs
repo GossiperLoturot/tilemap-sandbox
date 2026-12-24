@@ -1,6 +1,7 @@
 mod animal;
 mod automation;
 mod breakable;
+pub(crate) mod content;
 mod generator;
 pub mod inventory;
 mod item_entity;

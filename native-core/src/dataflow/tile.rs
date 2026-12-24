@@ -33,6 +33,7 @@ pub struct TileFieldInfo {
 
 #[derive(Debug, Clone)]
 pub struct TileArchetype {
+    pub display_name: String,
     pub collision: bool,
 }
 
@@ -91,7 +92,10 @@ impl TileField {
 
         assert!(info.tiles.len() <= u16::MAX as usize, "capacity overflow");
         for tile in info.tiles {
-            archetypes.push(TileArchetype { collision: tile.collision });
+            archetypes.push(TileArchetype {
+                display_name: tile.display_name,
+                collision: tile.collision,
+            });
         }
 
         Self {

@@ -1,0 +1,245 @@
+# Content IDs are shared across all kinds. Arrays preserve registration and display order.
+# Rectangles are [[min_x, min_y], [max_x, max_y]] in world units.
+
+[[tiles]]
+id = "tile_dirt"
+display_name = "土"
+sprites = [{ images = ["res://images/dirt.webp"] }]
+
+[[tiles]]
+id = "tile_grass"
+display_name = "草地"
+sprites = [{ images = ["res://images/grass.webp"] }]
+harvest = { replacement = "tile_dirt", drop = { item = "item_grass", amount = 1 } }
+
+[[blocks]]
+id = "block_dandelion"
+display_name = "タンポポ"
+size = [1, 1]
+rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
+sprites = [{ images = ["res://images/dandelion.webp"] }]
+harvest = {}
+
+[[blocks]]
+id = "block_fallenleaves"
+display_name = "落ち葉"
+size = [1, 1]
+rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
+sprites = [{ images = ["res://images/fallenleaves.webp"] }]
+harvest = { drop = { item = "item_fallenleaves", amount = 1 } }
+
+[[blocks]]
+id = "block_mixgrass"
+display_name = "雑草"
+size = [1, 1]
+rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
+y_sorting = true
+sprites = [{ images = ["res://images/mixgrass.webp"] }]
+harvest = {}
+
+[[blocks]]
+id = "block_mixpebbles"
+display_name = "小石"
+size = [1, 1]
+rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
+sprites = [{ images = ["res://images/mixpebbles.webp"] }]
+harvest = { drop = { item = "item_mixpebbles", amount = 1 } }
+
+[[blocks]]
+id = "block_oaktree"
+display_name = "オークの木"
+size = [4, 2]
+rendering_rect = [[-2.0, 0.0], [2.0, 6.0]]
+collision_rect = [[-0.5, 0.0], [0.5, 2.0]]
+y_sorting = true
+sprites = [{ images = ["res://images/oaktree_0.webp", "res://images/oaktree_1.webp"], step_tick = 48, loop = true }]
+harvest = { drop = { item = "item_wood", amount = 1 } }
+
+[[blocks]]
+id = "demo:miner"
+display_name = "採掘機"
+size = [1, 1]
+rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
+sprites = [{ images = ["res://images/dirt.webp"] }]
+automation = { max_variety = 4, max_stack = 64, rate = 1, output = { direction = "east", offset = 0 }, recipe = "mine_ore" }
+
+[[blocks]]
+id = "demo:belt"
+display_name = "ベルト"
+size = [1, 1]
+rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
+sprites = [{ images = ["res://images/fallenleaves.webp"] }]
+automation = { max_variety = 1, max_stack = 2, rate = 1, input = { direction = "west", offset = 0 }, output = { direction = "east", offset = 0 } }
+
+[[blocks]]
+id = "demo:furnace"
+display_name = "炉"
+size = [1, 1]
+rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
+sprites = [{ images = ["res://images/mixpebbles.webp"] }]
+automation = { max_variety = 4, max_stack = 64, rate = 1, input = { direction = "west", offset = 0 }, output = { direction = "east", offset = 0 }, recipe = "smelt_iron" }
+
+[[blocks]]
+id = "demo:chest"
+display_name = "箱"
+size = [1, 1]
+rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
+sprites = [{ images = ["res://images/grass.webp"] }]
+automation = { max_variety = 4, max_stack = 256, rate = 1, input = { direction = "west", offset = 0 } }
+
+[[entities]]
+id = "entity_player"
+display_name = "プレイヤー"
+rendering_rect = [[-0.75, 0.0], [0.75, 2.25]]
+collision_rect = [[-0.4, 0.1], [0.4, 0.9]]
+y_sorting = true
+sprites = [{ images = ["res://images/player_idle0.webp", "res://images/player_idle1.webp"], step_tick = 24, loop = true }, { images = ["res://images/player_idle0r.webp", "res://images/player_idle1r.webp"], step_tick = 24, loop = true }, { images = ["res://images/player_idle0.webp", "res://images/player_walk0.webp", "res://images/player_idle1.webp", "res://images/player_walk1.webp"], step_tick = 6, loop = true }, { images = ["res://images/player_idle0r.webp", "res://images/player_walk0r.webp", "res://images/player_idle1r.webp", "res://images/player_walk1r.webp"], step_tick = 6, loop = true }]
+behavior = { kind = "player", spawn = [0.0, 0.0], speed = 2.0, max_variety = 32, max_stack = 64 }
+
+[[entities]]
+id = "entity_pig"
+display_name = "豚"
+rendering_rect = [[-1.0, 0.0], [1.0, 2.0]]
+collision_rect = [[-0.4, 0.1], [0.4, 0.9]]
+y_sorting = true
+sprites = [{ images = ["res://images/pig_idle0.webp", "res://images/pig_idle1.webp"], step_tick = 24, loop = true }, { images = ["res://images/pig_walk0.webp", "res://images/pig_idle0.webp", "res://images/pig_walk1.webp", "res://images/pig_idle1.webp"], step_tick = 12, loop = true }]
+behavior = { kind = "wander", speed = 1.0, rest_seconds = [1.0, 4.0], distance = [1.0, 8.0] }
+
+[[entities]]
+id = "entity_cow"
+display_name = "牛"
+rendering_rect = [[-1.0, 0.0], [1.0, 2.0]]
+collision_rect = [[-0.4, 0.1], [0.4, 0.9]]
+y_sorting = true
+sprites = [{ images = ["res://images/cow_idle0.webp", "res://images/cow_idle1.webp"], step_tick = 24, loop = true }, { images = ["res://images/cow_walk0.webp", "res://images/cow_idle0.webp", "res://images/cow_walk1.webp", "res://images/cow_idle1.webp"], step_tick = 12, loop = true }]
+behavior = { kind = "wander", speed = 1.0, rest_seconds = [1.0, 4.0], distance = [1.0, 8.0] }
+
+[[entities]]
+id = "entity_sheep"
+display_name = "羊"
+rendering_rect = [[-1.0, 0.0], [1.0, 2.0]]
+collision_rect = [[-0.4, 0.1], [0.4, 0.9]]
+y_sorting = true
+sprites = [{ images = ["res://images/sheep_idle0.webp", "res://images/sheep_idle1.webp"], step_tick = 24, loop = true }, { images = ["res://images/sheep_walk0.webp", "res://images/sheep_idle0.webp", "res://images/sheep_walk1.webp", "res://images/sheep_idle1.webp"], step_tick = 12, loop = true }]
+behavior = { kind = "wander", speed = 1.0, rest_seconds = [1.0, 4.0], distance = [1.0, 8.0] }
+
+[[entities]]
+id = "entity_chicken"
+display_name = "鶏"
+rendering_rect = [[-0.5, 0.0], [0.5, 1.0]]
+collision_rect = [[-0.4, 0.1], [0.4, 0.9]]
+y_sorting = true
+sprites = [{ images = ["res://images/chicken_idle.webp"], step_tick = 24, loop = true }, { images = ["res://images/chicken_walk.webp", "res://images/chicken_idle.webp"], step_tick = 12, loop = true }]
+behavior = { kind = "wander", speed = 1.0, rest_seconds = [1.0, 4.0], distance = [1.0, 8.0] }
+
+[[entities]]
+id = "entity_bird"
+display_name = "鳥"
+rendering_rect = [[-0.5, 0.0], [0.5, 1.0]]
+collision_rect = [[-0.4, 0.1], [0.4, 0.9]]
+y_sorting = true
+sprites = [{ images = ["res://images/bird_idle.webp"], step_tick = 24, loop = true }, { images = ["res://images/bird_walk.webp", "res://images/bird_idle.webp"], step_tick = 12, loop = true }]
+behavior = { kind = "wander", speed = 1.0, rest_seconds = [1.0, 4.0], distance = [1.0, 8.0] }
+
+[[entities]]
+id = "entity_package"
+display_name = "entity_package"
+rendering_rect = [[-0.3, -0.3], [0.3, 0.3]]
+y_sorting = true
+sprites = [{ images = ["res://images/package.webp"], step_tick = 4 }]
+behavior = { kind = "item_drop", attraction_radius = 2.0, attraction_speed = 10.0, pickup_radius = 0.5 }
+
+[[entities]]
+id = "entity_particle"
+display_name = "entity_particle"
+rendering_rect = [[-1.0, -1.0], [1.0, 1.0]]
+y_sorting = true
+sprites = [{ images = ["res://images/break_0.webp", "res://images/break_1.webp"], step_tick = 4 }]
+behavior = { kind = "break_particle", lifetime_seconds = 0.333, scatter_density = 0.25 }
+
+[[items]]
+id = "demo:ore"
+display_name = "鉄鉱石"
+icon = "res://images/mixpebbles.webp"
+description = "炉で精錬できる鉱石"
+
+[[items]]
+id = "demo:ingot"
+display_name = "鉄インゴット"
+icon = "res://images/package.webp"
+description = "鉄鉱石を精錬した素材"
+
+[[items]]
+id = "item_grass"
+display_name = "草"
+icon = "res://images/mixgrass.webp"
+description = "草地から採集"
+
+[[items]]
+id = "item_fallenleaves"
+display_name = "落ち葉"
+icon = "res://images/fallenleaves.webp"
+description = "落ち葉から採集"
+
+[[items]]
+id = "item_mixpebbles"
+display_name = "小石"
+icon = "res://images/mixpebbles.webp"
+description = "小石から採集"
+
+[[items]]
+id = "item_wood"
+display_name = "木材"
+icon = "res://images/wood.webp"
+description = "オークの木から採集"
+
+[[recipes]]
+id = "mine_ore"
+ticks = 24
+give = [{ item = "demo:ore", amount = 1 }]
+
+[[recipes]]
+id = "smelt_iron"
+ticks = 48
+take = [{ item = "demo:ore", amount = 2 }]
+give = [{ item = "demo:ingot", amount = 1 }]
+
+[[generators]]
+method = "per_cell"
+target = "tile_grass"
+probability = 0.75
+
+[[generators]]
+method = "per_cell"
+target = "tile_dirt"
+probability = 1.0
+
+[[generators]]
+method = "per_cell"
+target = "block_oaktree"
+probability = 0.01
+
+[[generators]]
+method = "per_cell"
+target = "block_dandelion"
+probability = 0.1
+
+[[generators]]
+method = "per_cell"
+target = "block_mixgrass"
+probability = 0.1
+
+[[generators]]
+method = "per_cell"
+target = "block_fallenleaves"
+probability = 0.04
+
+[[generators]]
+method = "per_cell"
+target = "block_mixpebbles"
+probability = 0.04
+
+[[generators]]
+method = "random_entity"
+target = "entity_bird"
+density = 0.01

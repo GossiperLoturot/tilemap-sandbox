@@ -12,6 +12,8 @@ glam = "0.32"
 godot = "0.5"
 native-core = { path = "../native-core" }
 rand = "0.10"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
 
 [lints]
 workspace = true

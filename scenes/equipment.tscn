@@ -33,7 +33,10 @@ layout_mode = 2
 layout_mode = 2
 text = "入力"
 
-[node name="Grid0" type="GridContainer" parent="Body" unique_id=44090617]
+[node name="Slots0" type="ScrollContainer" parent="Body"]
+layout_mode = 2
+
+[node name="Grid" type="GridContainer" parent="Body/Slots0" unique_id=44090617]
 layout_mode = 2
 columns = 8
 script = ExtResource("2")
@@ -43,7 +46,10 @@ capacity = 4
 layout_mode = 2
 text = "加工中"
 
-[node name="Grid1" type="GridContainer" parent="Body" unique_id=14772849]
+[node name="Slots1" type="ScrollContainer" parent="Body"]
+layout_mode = 2
+
+[node name="Grid" type="GridContainer" parent="Body/Slots1" unique_id=14772849]
 layout_mode = 2
 columns = 8
 script = ExtResource("2")
@@ -53,7 +59,10 @@ capacity = 4
 layout_mode = 2
 text = "出力"
 
-[node name="Grid2" type="GridContainer" parent="Body" unique_id=2042648307]
+[node name="Slots2" type="ScrollContainer" parent="Body"]
+layout_mode = 2
+
+[node name="Grid" type="GridContainer" parent="Body/Slots2" unique_id=2042648307]
 layout_mode = 2
 columns = 8
 script = ExtResource("2")

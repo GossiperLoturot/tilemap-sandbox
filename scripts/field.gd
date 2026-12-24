@@ -5,10 +5,12 @@ signal notice(text: String)
 @onready var camera := get_viewport().get_camera_3d()
 var kind := -1
 var mode := 0
+var footprint := Vector2i.ONE
 
-func choose(new_mode: int, new_kind: int):
+func choose(new_mode: int, new_kind: int, new_footprint: Vector2i):
 	mode = new_mode
 	kind = new_kind
+	footprint = new_footprint
 	set_process(mode != 0 or kind >= 0)
 	queue_redraw()
 
@@ -47,6 +49,7 @@ func _draw():
 	var end = start + Vector2.ONE
 	var tint = Color.AQUAMARINE
 	if kind >= 0:
+		end = start + Vector2(footprint)
 		if not Context.can_place_block(kind,Vector2i(start)):
 			tint = Color.TOMATO
 	elif mode:

@@ -10,19 +10,24 @@ pub fn catalog(f: &Dataflow) -> VarDictionary {
     let r = cell.borrow().unwrap();
 
     let mut result = VarDictionary::new();
-    for &(id, name) in &r.catalog {
-        let info = &r.definitions[&id];
+    for (id, name) in &r.catalog {
+        let info = &r.definitions[id];
+        let size = f.get_block_archetype(*id).unwrap().size;
 
         result.set(
-            id,
-            &vdict! {"title"=>name,"input"=>info.input.is_some(),"output"=>info.output.is_some()},
+            *id,
+            &vdict! {
+                "title" => name.as_str(), "input" => info.input.is_some(), "output" => info.output.is_some(),
+                "size" => godot::prelude::Vector2i::new(size.x, size.y),
+            },
         );
     }
     result
 }
 
 pub fn can_place(f: &Dataflow, kind: u16, c: IVec2) -> bool {
-    f.find_block_with_point(c).is_none()
+    let Ok(block) = f.get_block_archetype(kind) else { return false };
+    f.find_block_with_rect(block.rect(c)).next().is_none()
         && f.find_resources::<AutomationResource>()
             .unwrap()
             .borrow()

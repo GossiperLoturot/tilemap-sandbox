@@ -36,6 +36,7 @@ pub struct BlockFieldInfo {
 
 #[derive(Debug, Clone)]
 pub struct BlockArchetype {
+    pub display_name: String,
     pub size: IVec2,
     pub collision_rect: Option<Rect2>,
     pub hint_rect: Rect2,
@@ -120,6 +121,7 @@ impl BlockField {
 
             bounds = bounds.maximum(broad_rect);
             archetypes.push(BlockArchetype {
+                display_name: block.display_name,
                 size: block.size,
                 collision_rect: block.collision_rect,
                 hint_rect: block.hint_rect,

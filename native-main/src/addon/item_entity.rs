@@ -1,19 +1,28 @@
 use super::PlayerSystem;
 use ahash::AHashMap;
-use godot::prelude::load;
-use native_core::{self as core, Rect2, Vec2, dataflow::*};
+use native_core::{Rect2, Vec2, dataflow::*};
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DropSettings {
+    pub attraction_radius: f32,
+    pub attraction_speed: f32,
+    pub pickup_radius: f32,
+}
 
 pub(super) struct ItemEntityResource {
-    archetype_id: u16,
+    settings: DropSettings,
+    pub(super) archetype_id: u16,
     pub(super) drops: AHashMap<EntityId, Item>,
 }
 
 impl Resource for ItemEntityResource {}
 
 impl ItemEntityResource {
-    pub(super) fn new(archetype_id: u16) -> Self {
+    pub(super) fn new(archetype_id: u16, settings: DropSettings) -> Self {
         Self {
             archetype_id,
+            settings,
             drops: Default::default(),
         }
     }
@@ -33,23 +42,6 @@ impl EventHandler<EntityId> for ItemEntityEventHandler {
 
 pub struct ItemEntitySystem;
 impl ItemEntitySystem {
-    pub fn register(b: &mut core::ContextBuilder) {
-        const KEY: &str = "entity_package";
-        b.add_entity(KEY.into(), |_| core::EntityInfo {
-            display_name: KEY.into(),
-            sprites: vec![core::SpriteInfo {
-                images: vec![load("res://images/package.webp")],
-                step_tick: 4,
-                is_loop: false,
-            }],
-            rendering_rect: Rect2::new(Vec2::splat(-0.3), Vec2::splat(0.3)),
-            y_sorting: true,
-            event_handler: core::EventHandler::new(ItemEntityEventHandler),
-            ..Default::default()
-        });
-        b.add_resource(|reg| ItemEntityResource::new(reg.get(KEY)));
-    }
-
     pub(super) fn spawn(
         f: &mut Dataflow,
         coord: Vec2,
@@ -75,7 +67,8 @@ impl ItemEntitySystem {
         let (Some(pos), Some(bag)) = (PlayerSystem::location(f), PlayerSystem::inventory(f)) else {
             return;
         };
-        let radius = Vec2::splat(2.0);
+        let settings = cell.borrow().unwrap().settings;
+        let radius = Vec2::splat(settings.attraction_radius);
         let candidates: Vec<_> = {
             let r = cell.borrow().unwrap();
             f.find_entity_with_hint_rect(Rect2::new(pos - radius, pos + radius))
@@ -85,11 +78,11 @@ impl ItemEntitySystem {
         };
         for id in candidates {
             let Ok(e) = f.get_entity(id) else { continue };
-            if e.coord.distance_squared(pos) > 4.0 {
+            if e.coord.distance_squared(pos) > settings.attraction_radius.powi(2) {
                 continue;
             }
-            let next = e.coord.lerp(pos, (dt * 10.).clamp(0., 1.));
-            if next.distance_squared(pos) < 0.25 {
+            let next = e.coord.lerp(pos, (dt * settings.attraction_speed).clamp(0., 1.));
+            if next.distance_squared(pos) < settings.pickup_radius.powi(2) {
                 let item = cell.borrow().unwrap().drops[&id].clone();
                 if f.insert_item(bag, item.clone()).is_ok() && f.remove_entity(id).is_err() {
                     f.remove_item(bag, item).unwrap();

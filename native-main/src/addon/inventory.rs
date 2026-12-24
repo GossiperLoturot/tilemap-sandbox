@@ -1,60 +1,29 @@
 use super::PlayerSystem;
 use godot::prelude::{VarArray, VarDictionary, vdict};
-use native_core::{
-    ContextBuilder, ItemInfo,
-    dataflow::{Dataflow, InventoryId, Item, Resource},
-};
+use native_core::dataflow::{Dataflow, InventoryId, Item, Resource};
 
-// Registry key, title, icon and description share the same registration order.
-pub(super) const ITEMS: [(&str, &str, &str, &str); 6] = [
-    ("demo:ore", "鉄鉱石", "mixpebbles", "炉で精錬できる鉱石"),
-    (
-        "demo:ingot",
-        "鉄インゴット",
-        "package",
-        "鉄鉱石を精錬した素材",
-    ),
-    ("item_grass", "草", "mixgrass", "草地から採集"),
-    (
-        "item_fallenleaves",
-        "落ち葉",
-        "fallenleaves",
-        "落ち葉から採集",
-    ),
-    ("item_mixpebbles", "小石", "mixpebbles", "小石から採集"),
-    ("item_wood", "木材", "wood", "オークの木から採集"),
-];
-
-struct InventoryResource {
-    ids: [u16; ITEMS.len()],
+pub(super) struct CatalogEntry {
+    pub id: u16,
+    pub icon: String,
 }
+
+pub(super) struct InventoryResource(pub Vec<CatalogEntry>);
+
 impl Resource for InventoryResource {}
-
-pub fn register(builder: &mut ContextBuilder) {
-    for (name, title, _, description) in ITEMS {
-        builder.add_item(name.into(), move |_| ItemInfo {
-            display_name: title.into(),
-            description: description.into(),
-        });
-    }
-    builder.add_resource(|reg| InventoryResource {
-        ids: ITEMS.map(|(key, ..)| reg.get(key)),
-    });
-}
 
 pub fn catalog(f: &Dataflow) -> VarDictionary {
     let mut result = VarDictionary::new();
-    let ids = f
-        .find_resources::<InventoryResource>()
-        .unwrap()
-        .borrow()
-        .unwrap()
-        .ids;
-    for (id, (_, title, icon, description)) in ids.into_iter().zip(ITEMS) {
-        let path = format!("res://images/{}.webp", icon);
+    let cell = f.find_resources::<InventoryResource>().unwrap();
+    let catalog = cell.borrow().unwrap();
+    for entry in &catalog.0 {
+        let item = f.get_item_archetype(entry.id).unwrap();
         result.set(
-            id,
-            &vdict! {"title"=>title,"image"=>path.as_str(),"description"=>description},
+            entry.id,
+            &vdict! {
+                "title" => item.display_name.as_str(),
+                "image" => entry.icon.as_str(),
+                "description" => item.description.as_str(),
+            },
         );
     }
     result

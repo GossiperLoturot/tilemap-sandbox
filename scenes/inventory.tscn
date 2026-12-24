@@ -26,7 +26,10 @@ layout_mode = 2
 focus_mode = 0
 text = " × "
 
-[node name="Grid0" type="GridContainer" parent="Body" unique_id=1016441867]
+[node name="Slots0" type="ScrollContainer" parent="Body"]
+layout_mode = 2
+
+[node name="Grid" type="GridContainer" parent="Body/Slots0" unique_id=1016441867]
 layout_mode = 2
 columns = 8
 script = ExtResource("2")

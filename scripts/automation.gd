@@ -3,8 +3,10 @@ extends Control
 @onready var field = $Field
 @onready var panel = $Equipment
 @onready var bag = $Player
+@onready var hotbar := $Hotbar/Buttons
 var catalog: Dictionary
 var kinds: Array
+var equipment_buttons: Dictionary
 var selected: Variant = null
 
 func _ready():
@@ -14,18 +16,26 @@ func _ready():
 	var items = Context.get_item_catalog()
 	for id in items:
 		var entry = items[id]
-		icons[id] = [load(entry.image), entry.title + "\n" + entry.description]
+		var icon = load(entry.image)
+		if icon is Image:
+			icon = ImageTexture.create_from_image(icon)
+		icons[id] = [icon, entry.title + "\n" + entry.description]
 	for window in [bag, panel]:
 		window.set_icons(icons)
 	for i in kinds.size():
 		var id = kinds[i]
 		var info = catalog[id]
-		var button = $Hotbar.get_child(i)
-		button.text = " %d   %s%s%s " % [i+1,"→ " if info.input else "",info.title," →" if info.output else ""]
+		var button := Button.new()
+		button.focus_mode = Control.FOCUS_NONE
+		var shortcut := "%d   " % (i + 1) if i < 4 else ""
+		button.text = " %s%s%s%s " % [shortcut, "→ " if info.input else "", info.title, " →" if info.output else ""]
 		button.pressed.connect(choose.bind(0,id))
+		hotbar.add_child(button)
+		hotbar.move_child(button, i)
+		equipment_buttons[id] = button
 	for i in 4:
 		$Modes.get_child(i).pressed.connect(choose.bind(i))
-	$Hotbar/Button4.pressed.connect(inventory)
+	hotbar.get_node("Inventory").pressed.connect(inventory)
 	for window in [bag, panel]:
 		window.closed.connect(choose.bind(0))
 		window.transfer.connect(move_stack.bind(window == bag))
@@ -41,19 +51,23 @@ func message(text):
 
 func choose(mode, kind = -1):
 	$Refresh.stop()
-	field.choose(mode, kind)
+	field.choose(mode, kind, catalog[kind].size if catalog.has(kind) else Vector2i.ONE)
 	selected = null
 	for window in [bag, panel]:
 		window.hide()
 	for i in 4:
 		$Modes.get_child(i).modulate = Color.AQUAMARINE if mode == i and kind < 0 else Color.WHITE
-		$Hotbar.get_child(i).modulate = Color.AQUAMARINE if kind == kinds[i] else Color.WHITE
+	for id in equipment_buttons:
+		equipment_buttons[id].modulate = Color.AQUAMARINE if kind == id else Color.WHITE
 	message("左クリックで配置   /   右クリックで解除" if kind >= 0 else "")
 
 func _unhandled_input(event):
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
-			KEY_1, KEY_2, KEY_3, KEY_4: choose(0,kinds[event.keycode-KEY_1])
+			KEY_1, KEY_2, KEY_3, KEY_4:
+				var index: int = event.keycode - KEY_1
+				if index < kinds.size():
+					choose(0, kinds[index])
 			KEY_E, KEY_I: inventory()
 			KEY_ESCAPE: choose(0)
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
