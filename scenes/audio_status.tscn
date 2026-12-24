@@ -1,8 +1,8 @@
-[gd_scene load_steps=2 format=3 uid="uid://c4385iln2rtsi"]
+[gd_scene format=3 uid="uid://c4385iln2rtsi"]
 
 [ext_resource type="Script" uid="uid://du07v2tgej3rr" path="res://scripts/audio_status.gd" id="1_65tug"]
 
-[node name="AudioStatus" type="MarginContainer" node_paths=PackedStringArray("label")]
+[node name="AudioStatus" type="MarginContainer" unique_id=1302812227 node_paths=PackedStringArray("label")]
 offset_right = 204.0
 offset_bottom = 39.0
 theme_override_constants/margin_left = 8
@@ -12,7 +12,7 @@ theme_override_constants/margin_bottom = 8
 script = ExtResource("1_65tug")
 label = NodePath("Label")
 
-[node name="Label" type="Label" parent="."]
+[node name="Label" type="Label" parent="." unique_id=994908471]
 layout_mode = 2
 text = "♪ AUDIO_STREAM_NAME"
 vertical_alignment = 1

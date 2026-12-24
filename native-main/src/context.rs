@@ -5,7 +5,7 @@ use native_core as core;
 use crate::addon;
 
 #[derive(GodotClass)]
-#[class(init, base=Object)]
+#[class(init, tool, base=Object)]
 pub struct Context {
     context: Option<core::Context>,
 }

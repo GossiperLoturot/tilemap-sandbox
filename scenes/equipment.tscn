@@ -1,62 +1,75 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://c0qcmx865quw5"]
 
-[ext_resource type="Script" path="res://scripts/inventory_panel.gd" id="1"]
-[ext_resource type="Script" path="res://scripts/inventory_grid.gd" id="2"]
+[ext_resource type="Script" uid="uid://bw3lxjc8lj6lr" path="res://scripts/inventory_panel.gd" id="1"]
+[ext_resource type="Script" uid="uid://dvoqctv1ul7ng" path="res://scripts/inventory_grid.gd" id="2"]
 
-[node name="Panel" type="PanelContainer"]
+[node name="Panel" type="PanelContainer" unique_id=2030412700]
 visible = false
-custom_minimum_size = Vector2(270,0)
+custom_minimum_size = Vector2(270, 0)
 script = ExtResource("1")
 
-[node name="Body" type="VBoxContainer" parent="."]
+[node name="Body" type="VBoxContainer" parent="." unique_id=584243684]
+layout_mode = 2
 
-[node name="Header" type="HBoxContainer" parent="Body"]
+[node name="Header" type="HBoxContainer" parent="Body" unique_id=1258775237]
+layout_mode = 2
 mouse_filter = 0
 mouse_default_cursor_shape = 13
 
-[node name="Title" type="Label" parent="Body/Header"]
+[node name="Title" type="Label" parent="Body/Header" unique_id=1347017896]
+layout_mode = 2
 size_flags_horizontal = 3
 text = "所持品"
-mouse_filter = 2
 
-[node name="Close" type="Button" parent="Body/Header"]
-text = " × "
+[node name="Close" type="Button" parent="Body/Header" unique_id=1838607021]
+layout_mode = 2
 focus_mode = 0
+text = " × "
 
-[node name="Progress" type="ProgressBar" parent="Body"]
+[node name="Progress" type="ProgressBar" parent="Body" unique_id=72832226]
+layout_mode = 2
 
-[node name="Label0" type="Label" parent="Body"]
+[node name="Label0" type="Label" parent="Body" unique_id=321799359]
+layout_mode = 2
 text = "入力"
 
-[node name="Grid0" type="GridContainer" parent="Body"]
+[node name="Grid0" type="GridContainer" parent="Body" unique_id=44090617]
+layout_mode = 2
 columns = 8
 script = ExtResource("2")
 capacity = 4
 
-[node name="Label1" type="Label" parent="Body"]
+[node name="Label1" type="Label" parent="Body" unique_id=1727648291]
+layout_mode = 2
 text = "加工中"
 
-[node name="Grid1" type="GridContainer" parent="Body"]
+[node name="Grid1" type="GridContainer" parent="Body" unique_id=14772849]
+layout_mode = 2
 columns = 8
 script = ExtResource("2")
 capacity = 4
 
-[node name="Label2" type="Label" parent="Body"]
+[node name="Label2" type="Label" parent="Body" unique_id=1672790370]
+layout_mode = 2
 text = "出力"
 
-[node name="Grid2" type="GridContainer" parent="Body"]
+[node name="Grid2" type="GridContainer" parent="Body" unique_id=2042648307]
+layout_mode = 2
 columns = 8
 script = ExtResource("2")
 capacity = 4
 
-[node name="Actions" type="HBoxContainer" parent="Body"]
+[node name="Actions" type="HBoxContainer" parent="Body" unique_id=362667683]
+layout_mode = 2
 
-[node name="Toggle" type="Button" parent="Body/Actions"]
+[node name="Toggle" type="Button" parent="Body/Actions" unique_id=1814999996]
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
 text = "停止"
-size_flags_horizontal = 3
-focus_mode = 0
 
-[node name="Remove" type="Button" parent="Body/Actions"]
-text = "撤去"
+[node name="Remove" type="Button" parent="Body/Actions" unique_id=1801420543]
+layout_mode = 2
 size_flags_horizontal = 3
 focus_mode = 0
+text = "撤去"

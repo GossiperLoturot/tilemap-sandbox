@@ -1,37 +1,37 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://7owcsv4i17q6"]
 
-[ext_resource type="Script" path="res://scripts/inventory_panel.gd" id="1"]
-[ext_resource type="Script" path="res://scripts/inventory_grid.gd" id="2"]
+[ext_resource type="Script" uid="uid://bw3lxjc8lj6lr" path="res://scripts/inventory_panel.gd" id="1"]
+[ext_resource type="Script" uid="uid://dvoqctv1ul7ng" path="res://scripts/inventory_grid.gd" id="2"]
 
-[node name="Panel" type="PanelContainer"]
+[node name="Panel" type="PanelContainer" unique_id=1270140860]
 visible = false
-custom_minimum_size = Vector2(380,0)
+custom_minimum_size = Vector2(380, 0)
 script = ExtResource("1")
 
-[node name="Body" type="VBoxContainer" parent="."]
+[node name="Body" type="VBoxContainer" parent="." unique_id=678456910]
+layout_mode = 2
 
-[node name="Header" type="HBoxContainer" parent="Body"]
+[node name="Header" type="HBoxContainer" parent="Body" unique_id=637329310]
+layout_mode = 2
 mouse_filter = 0
 mouse_default_cursor_shape = 13
 
-[node name="Title" type="Label" parent="Body/Header"]
+[node name="Title" type="Label" parent="Body/Header" unique_id=993623817]
+layout_mode = 2
 size_flags_horizontal = 3
 text = "所持品"
-mouse_filter = 2
 
-[node name="Close" type="Button" parent="Body/Header"]
-text = " × "
+[node name="Close" type="Button" parent="Body/Header" unique_id=1755605547]
+layout_mode = 2
 focus_mode = 0
+text = " × "
 
-
-
-
-
-[node name="Grid0" type="GridContainer" parent="Body"]
+[node name="Grid0" type="GridContainer" parent="Body" unique_id=1016441867]
+layout_mode = 2
 columns = 8
 script = ExtResource("2")
-capacity = 32
 
-[node name="Hint" type="Label" parent="Body"]
-text = "クリックで1個  ·  Shift + クリックで一括移送"
+[node name="Hint" type="Label" parent="Body" unique_id=332617122]
+layout_mode = 2
 theme_override_font_sizes/font_size = 13
+text = "クリックで1個  ·  Shift + クリックで一括移送"
