@@ -100,7 +100,7 @@ impl PlayerSystem {
 
             if is_move {
                 let destination = entity.coord + resource.settings.speed * input * delta_secs;
-                let new_coord = super::automation::limit_movement(dataflow, &entity, destination);
+                let new_coord = super::movement::limit_movement(dataflow, &entity, destination);
 
                 entity.coord = new_coord;
 
@@ -177,7 +177,7 @@ impl PlayerSpawnSystem {
         })?;
         if !resource.starting_items.is_empty() {
             let inventory_id = dataflow.get_entity_inventory(id, 0).expect("player inventory created on spawn");
-            let changes = resource.starting_items.iter().cloned()
+            let changes = resource.starting_items.iter().copied()
                 .map(|item| dataflow::ItemChange::Insert { inventory_id, item })
                 .collect::<Vec<_>>();
             if let Err(error) = dataflow.apply_item_changes(&changes) {

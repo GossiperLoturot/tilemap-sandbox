@@ -24,8 +24,8 @@ impl BreakableSystem {
         let coord = (s.rect.min + s.rect.max) * 0.5;
         let scatter = matches!(s.target, Target::Block(..));
         let item = match &s.target {
-            Target::Tile(_, info) => info.drop.clone(),
-            Target::Block(_, item) => item.clone(),
+            Target::Tile(_, info) => info.drop,
+            Target::Block(_, item) => *item,
             Target::View => return "採集できません",
         };
         // Reserve the drop before changing the terrain. Roll it back on rejection.

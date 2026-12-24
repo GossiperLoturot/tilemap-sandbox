@@ -59,6 +59,22 @@ impl Context {
     }
 
     #[func]
+    fn has_equipment(&self, coord: Vector2i) -> bool {
+        self.context.as_ref().is_some_and(|ctx| {
+            addon::automation::find_equipment(&ctx.dataflow, IVec2::new(coord.x, coord.y)).is_ok()
+        })
+    }
+
+    #[func]
+    fn get_player_inventory_version(&self) -> i64 {
+        let Some(ctx) = &self.context else { return -1 };
+        let flow = &ctx.dataflow;
+        addon::PlayerSystem::inventory(flow)
+            .and_then(|id| flow.get_item_page(id).ok())
+            .map_or(-1, |page| page.version as i64)
+    }
+
+    #[func]
     fn get_player_inventory(&self) -> VarArray {
         let Some(ctx) = self.context.as_ref() else { return Default::default() };
         addon::inventory::player_items(&ctx.dataflow)

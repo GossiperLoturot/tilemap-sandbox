@@ -25,7 +25,7 @@ pub struct ItemArchetype {
     pub description: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Item {
     pub amount: u32,
     pub archetype_id: u16,
@@ -52,6 +52,58 @@ pub struct ItemPage {
     pub items: Vec<Item>,
 }
 
+impl ItemPage {
+    // Compare against remaining space before adding, even when max_stack is u32::MAX.
+    fn space(&self, inventory: &Inventory, archetype_id: u16) -> (Option<usize>, u32) {
+        let items = &self.items;
+        if let Some(index) = items.iter().position(|stack| stack.archetype_id == archetype_id) {
+            (Some(index), inventory.max_stack - items[index].amount)
+        } else if items.len() < inventory.max_variety as usize {
+            (None, inventory.max_stack)
+        } else {
+            (None, 0)
+        }
+    }
+
+    fn insert(&mut self, inventory: &Inventory, item: &Item) -> Result<(), ItemError> {
+        let (slot, capacity) = self.space(inventory, item.archetype_id);
+        if item.amount == 0 || item.amount > capacity {
+            return Err(ItemError::ItemConflict);
+        }
+        self.add_to_slot(slot, item);
+        Ok(())
+    }
+
+    fn add_to_slot(&mut self, slot: Option<usize>, item: &Item) {
+        if let Some(index) = slot {
+            self.items[index].amount += item.amount;
+        } else {
+            self.items.push(*item);
+        }
+    }
+
+    fn remove(&mut self, item: &Item) -> Result<(), ItemError> {
+        let index = self.items.iter()
+            .position(|stack| stack.archetype_id == item.archetype_id)
+            .ok_or(ItemError::ItemConflict)?;
+        let stack = &mut self.items[index];
+        if item.amount == 0 || item.amount > stack.amount {
+            return Err(ItemError::ItemConflict);
+        }
+        stack.amount -= item.amount;
+        if stack.amount == 0 {
+            self.items.swap_remove(index);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Owner {
+    Block(BlockId),
+    Entity(EntityId),
+}
+
 #[derive(Debug)]
 pub struct ItemStorage {
     archetypes: Vec<ItemArchetype>,
@@ -59,7 +111,7 @@ pub struct ItemStorage {
     id_index: slab::Slab<u32>,
     pages: Vec<ItemPage>,
     inventories: Vec<Inventory>,
-    owner_index: ahash::AHashMap<InventoryOwner, InventoryId>,
+    owner_index: ahash::AHashMap<Owner, Vec<(u16, InventoryId)>>,
 }
 
 impl ItemStorage {
@@ -89,10 +141,15 @@ impl ItemStorage {
 
         assert!(self.pages.len() <= u32::MAX as usize, "capacity overflow");
         let page_id = self.pages.len() as u32;
-        match self.owner_index.entry(inventory.owner) {
-            std::collections::hash_map::Entry::Occupied(_) => return Err(ItemError::InventoryConflict),
-            std::collections::hash_map::Entry::Vacant(entry) => { entry.insert(inventory_id); }
+        let (owner, slot) = match inventory.owner {
+            InventoryOwner::Block(id, slot) => (Owner::Block(id), slot),
+            InventoryOwner::Entity(id, slot) => (Owner::Entity(id), slot),
+        };
+        let slots = self.owner_index.entry(owner).or_default();
+        if slots.iter().any(|&(existing, _)| existing == slot) {
+            return Err(ItemError::InventoryConflict);
         }
+        slots.push((slot, inventory_id));
         self.pages.push(ItemPage {
             version: Default::default(),
             id: inventory_id,
@@ -104,10 +161,9 @@ impl ItemStorage {
         Ok(inventory_id)
     }
 
-    pub(super) fn remove_owned(&mut self, matches: impl Fn(InventoryOwner) -> bool) -> Result<(), ItemError> {
-        let ids: Vec<_> = self.owner_index.iter()
-            .filter_map(|(&owner, &id)| matches(owner).then_some(id)).collect();
-        for id in ids {
+    pub(super) fn remove_owned(&mut self, owner: Owner) -> Result<(), ItemError> {
+        let Some(slots) = self.owner_index.remove(&owner) else { return Ok(()) };
+        for (_, id) in slots {
             self.remove_inventory(id)?;
         }
         Ok(())
@@ -118,7 +174,6 @@ impl ItemStorage {
 
         let _ = self.pages.swap_remove(page_id as usize);
         let inventory = self.inventories.swap_remove(page_id as usize);
-        self.owner_index.remove(&inventory.owner);
 
         if let Some(page) = self.pages.get(page_id as usize) {
             *self.id_index.get_mut(page.id as usize).unwrap() = page_id;
@@ -137,11 +192,13 @@ impl ItemStorage {
     }
 
     pub fn get_block_inventory(&self, block: BlockId, slot: u16) -> Option<InventoryId> {
-        self.owner_index.get(&InventoryOwner::Block(block, slot)).copied()
+        self.owner_index.get(&Owner::Block(block))?.iter()
+            .find_map(|&(index, id)| (index == slot).then_some(id))
     }
 
     pub fn get_entity_inventory(&self, entity: EntityId, slot: u16) -> Option<InventoryId> {
-        self.owner_index.get(&InventoryOwner::Entity(entity, slot)).copied()
+        self.owner_index.get(&Owner::Entity(entity))?.iter()
+            .find_map(|&(index, id)| (index == slot).then_some(id))
     }
 
     // item
@@ -149,19 +206,6 @@ impl ItemStorage {
     fn page_index(&self, id: InventoryId) -> Result<usize, ItemError> {
         let key = usize::try_from(id).map_err(|_| ItemError::InventoryNotFound)?;
         self.id_index.get(key).map(|&index| index as usize).ok_or(ItemError::InventoryNotFound)
-    }
-
-    // Compare against remaining space before adding, even when max_stack is u32::MAX.
-    fn destination_space(&self, page: usize, archetype_id: u16) -> (Option<usize>, u32) {
-        let inventory = &self.inventories[page];
-        let items = &self.pages[page].items;
-        if let Some(index) = items.iter().position(|stack| stack.archetype_id == archetype_id) {
-            (Some(index), inventory.max_stack - items[index].amount)
-        } else if items.len() < inventory.max_variety as usize {
-            (None, inventory.max_stack)
-        } else {
-            (None, 0)
-        }
     }
 
     pub fn get_amount(&self, id: InventoryId, archetype_id: u16) -> Result<u32, ItemError> {
@@ -173,22 +217,15 @@ impl ItemStorage {
     /// Additional units that fit, including the limit on distinct item kinds.
     pub fn get_capacity(&self, id: InventoryId, archetype_id: u16) -> Result<u32, ItemError> {
         self.get_archetype(archetype_id)?;
-        Ok(self.destination_space(self.page_index(id)?, archetype_id).1)
+        let index = self.page_index(id)?;
+        Ok(self.pages[index].space(&self.inventories[index], archetype_id).1)
     }
 
     pub fn insert(&mut self, inventory_id: InventoryId, item: Item) -> Result<(), ItemError> {
         self.get_archetype(item.archetype_id)?;
-        let page = self.page_index(inventory_id)?;
-        let (slot, capacity) = self.destination_space(page, item.archetype_id);
-        if item.amount == 0 || item.amount > capacity {
-            return Err(ItemError::ItemConflict);
-        }
-        let page = &mut self.pages[page];
-        if let Some(index) = slot {
-            page.items[index].amount += item.amount;
-        } else {
-            page.items.push(item);
-        }
+        let index = self.page_index(inventory_id)?;
+        let page = &mut self.pages[index];
+        page.insert(&self.inventories[index], &item)?;
         page.version = page.version.wrapping_add(1);
         Ok(())
     }
@@ -197,14 +234,7 @@ impl ItemStorage {
         self.get_archetype(item.archetype_id)?;
         let page = self.page_index(inventory_id)?;
         let page = &mut self.pages[page];
-        let amount = item.amount;
-        let index = page.items.iter()
-            .position(|stack| stack.archetype_id == item.archetype_id && stack.amount >= amount && amount > 0)
-            .ok_or(ItemError::ItemConflict)?;
-        page.items[index].amount -= amount;
-        if page.items[index].amount == 0 {
-            page.items.swap_remove(index);
-        }
+        page.remove(&item)?;
         page.version = page.version.wrapping_add(1);
         Ok(())
     }
@@ -225,26 +255,12 @@ impl ItemStorage {
             if let Some(id) = from {
                 let i = self.page_index(id)?;
                 let page = staged.entry(i).or_insert_with(|| self.pages[i].clone());
-                let slot = page.items.iter().position(|v| v.archetype_id == item.archetype_id)
-                    .ok_or(ItemError::ItemConflict)?;
-                let stack = &mut page.items[slot];
-                stack.amount = stack.amount.checked_sub(item.amount).ok_or(ItemError::ItemConflict)?;
-                if stack.amount == 0 {
-                    page.items.swap_remove(slot);
-                }
+                page.remove(item)?;
             }
             if let Some(id) = to {
                 let i = self.page_index(id)?;
                 let page = staged.entry(i).or_insert_with(|| self.pages[i].clone());
-                let inventory = &self.inventories[i];
-                if let Some(stack) = page.items.iter_mut().find(|v| v.archetype_id == item.archetype_id) {
-                    stack.amount = stack.amount.checked_add(item.amount)
-                        .filter(|&amount| amount <= inventory.max_stack).ok_or(ItemError::ItemConflict)?;
-                } else if page.items.len() < inventory.max_variety as usize && item.amount <= inventory.max_stack {
-                    page.items.push(item.clone());
-                } else {
-                    return Err(ItemError::ItemConflict);
-                }
+                page.insert(&self.inventories[i], item)?;
             }
         }
         for (i, mut page) in staged {
@@ -259,34 +275,24 @@ impl ItemStorage {
     /// Move the full amount or leave both inventories and their versions unchanged.
     pub fn transfer(&mut self, source: InventoryId, destination: InventoryId, item: Item) -> Result<(), ItemError> {
         self.get_archetype(item.archetype_id)?;
-        let source_page_id = self.page_index(source)?;
-        let destination_page_id = self.page_index(destination)?;
-        if source_page_id == destination_page_id {
-            return Err(ItemError::ItemConflict);
-        }
-        let amount = item.amount;
-        let index = self.pages[source_page_id].items.iter()
-            .position(|stack| stack.archetype_id == item.archetype_id && stack.amount >= amount && amount > 0)
-            .ok_or(ItemError::ItemConflict)?;
-        let (slot, capacity) = self.destination_space(destination_page_id, item.archetype_id);
-        if item.amount == 0 || item.amount > capacity {
+        let source_index = self.page_index(source)?;
+        let destination_index = self.page_index(destination)?;
+        if source_index == destination_index {
             return Err(ItemError::ItemConflict);
         }
 
-        let page = &mut self.pages[destination_page_id];
-        if let Some(index) = slot {
-            page.items[index].amount += item.amount;
-        } else {
-            page.items.push(item);
+        // Check the destination before removing anything from the source.
+        let inventory = &self.inventories[destination_index];
+        let (slot, capacity) = self.pages[destination_index].space(inventory, item.archetype_id);
+        if item.amount > capacity {
+            return Err(ItemError::ItemConflict);
         }
-        page.version = page.version.wrapping_add(1);
-
-        let page = &mut self.pages[source_page_id];
-        page.items[index].amount -= amount;
-        if page.items[index].amount == 0 {
-            page.items.swap_remove(index);
-        }
-        page.version = page.version.wrapping_add(1);
+        let source = &mut self.pages[source_index];
+        source.remove(&item)?;
+        source.version = source.version.wrapping_add(1);
+        let destination = &mut self.pages[destination_index];
+        destination.add_to_slot(slot, &item);
+        destination.version = destination.version.wrapping_add(1);
         Ok(())
     }
 
@@ -421,7 +427,7 @@ mod tests {
         assert_eq!(s.get_amount(b, 0), Ok(4));
         s.remove(b, item(0, 4)).unwrap();
         assert_eq!(s.get_capacity(b, 1), Ok(5));
-        s.remove_inventory(b).unwrap();
+        s.remove_owned(Owner::Block(1)).unwrap();
         let reused = s.insert_inventory(Inventory { owner: InventoryOwner::Block(1, 0), max_variety: 1, max_stack: 1 }).unwrap();
         assert_eq!(reused, b);
         s.transfer(a, reused, item(0, 1)).unwrap();
@@ -453,6 +459,7 @@ mod tests {
             (a, b, item(3, 1), ItemInvalidId),
             (a, 99, item(0, 1), InventoryNotFound),
             (99, a, item(0, 1), InventoryNotFound),
+            (99, 99, item(0, 1), InventoryNotFound),
         ] {
             assert_eq!(s.transfer(source, destination, stack), Err(error));
             assert_eq!(snapshot(&s), before);
@@ -478,10 +485,15 @@ mod tests {
         assert_eq!(storage.pages.len(), 2);
         assert_eq!(storage.get_block_inventory(1, 0), Some(a));
         assert_eq!(storage.get_entity_inventory(1, 0), Some(b));
-        storage.remove_inventory(a).unwrap();
+        let extra = storage.insert_inventory(Inventory {
+            owner: InventoryOwner::Block(1, 42), max_variety: 1, max_stack: 8,
+        }).unwrap();
+        storage.remove_owned(Owner::Entity(99)).unwrap();
+        storage.remove_owned(Owner::Block(1)).unwrap();
+        assert!(storage.get_inventory(extra).is_err());
         assert_eq!(storage.get_block_inventory(1, 0), None);
         assert_eq!(storage.get_inventory(b).unwrap().owner, InventoryOwner::Entity(1, 0));
-        storage.remove_inventory(b).unwrap();
+        storage.remove_owned(Owner::Entity(1)).unwrap();
         assert_eq!(storage.get_entity_inventory(1, 0), None);
         let reused = storage.insert_inventory(entity).unwrap();
         assert_eq!(reused, b);

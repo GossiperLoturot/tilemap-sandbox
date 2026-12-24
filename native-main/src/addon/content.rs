@@ -245,7 +245,7 @@ impl Content {
             validate_sprites(&tile.id, &tile.sprites, 1)?;
             if let Some(info) = &tile.harvest {
                 let replacement = lookup(&ids, &info.replacement, Kind::Tile, &tile.id)?;
-                let drop = resolve_drop(&ids, info.drop.as_ref(), &tile.id)?;
+                let drop = info.drop.as_ref().map(|stack| stack.resolve(&ids, &tile.id)).transpose()?;
                 harvest.tiles.insert(id, TileHarvest { replacement, drop });
             }
         }
@@ -261,21 +261,21 @@ impl Content {
             let (_, id) = ids[block.id.as_str()];
             require(
                 block.size.iter().all(|&n| n > 0),
-                format!("{}: size must be positive", block.id),
+                format_args!("{}: size must be positive", block.id),
             )?;
             validate_geometry(&block.id, block.rendering_rect, block.collision_rect)?;
             validate_sprites(&block.id, &block.sprites, 1)?;
             if let Some(info) = &block.harvest {
                 require(
                     block.automation.is_none(),
-                    format!(
+                    format_args!(
                         "{}: a block cannot define both harvest and automation",
                         block.id
                     ),
                 )?;
                 harvest
                     .blocks
-                    .insert(id, resolve_drop(&ids, info.drop.as_ref(), &block.id)?);
+                    .insert(id, info.drop.as_ref().map(|stack| stack.resolve(&ids, &block.id)).transpose()?);
             }
             if let Some(settings) = &block.automation {
                 let info = settings.resolve(&ids, &recipes, &block.id, block.size)?;
@@ -297,7 +297,7 @@ impl Content {
                             && positive(settings.speed)
                             && settings.max_variety > 0
                             && settings.max_stack > 0,
-                        format!(
+                        format_args!(
                             "{}: invalid player spawn, speed or inventory limits",
                             entity.id
                         ),
@@ -310,7 +310,7 @@ impl Content {
                         positive(settings.speed)
                             && valid_range(settings.rest_seconds)
                             && valid_range(settings.distance),
-                        format!("{}: invalid wander speed or range", entity.id),
+                        format_args!("{}: invalid wander speed or range", entity.id),
                     )?;
                     2
                 }
@@ -320,7 +320,7 @@ impl Content {
                             && positive(settings.attraction_speed)
                             && positive(settings.pickup_radius)
                             && settings.pickup_radius <= settings.attraction_radius,
-                        format!("{}: invalid attraction or pickup settings", entity.id),
+                        format_args!("{}: invalid attraction or pickup settings", entity.id),
                     )?;
                     unique_role(&mut drop, (id, settings), &entity.id, "item_drop")?;
                     1
@@ -328,7 +328,7 @@ impl Content {
                 Some(Behavior::BreakParticle(settings)) => {
                     require(
                         positive(settings.lifetime_seconds) && positive(settings.scatter_density),
-                        format!("{}: invalid particle lifetime or density", entity.id),
+                        format_args!("{}: invalid particle lifetime or density", entity.id),
                     )?;
                     unique_role(&mut particle, (id, settings), &entity.id, "break_particle")?;
                     1
@@ -338,12 +338,16 @@ impl Content {
             validate_sprites(&entity.id, &entity.sprites, min_sprites)?;
         }
 
-        let mut names = AHashMap::new();
+        let mut item_order: Vec<_> = (0..self.items.len()).collect();
+        item_order.sort_unstable_by_key(|&index| &self.items[index].id);
+        let mut item_priorities = vec![0; self.items.len()];
+        for (priority, index) in item_order.into_iter().enumerate() {
+            item_priorities[index] = priority;
+        }
         let mut entries = Vec::new();
         for item in &self.items {
             let (_, id) = ids[item.id.as_str()];
             validate_path(&item.id, &item.icon)?;
-            names.insert(id, item.id.clone());
             entries.push(CatalogEntry {
                 id,
                 icon: item.icon.clone(),
@@ -372,7 +376,7 @@ impl Content {
         )?;
         Ok(Resolved {
             generators,
-            automation: AutomationResource::new(catalog, definitions, names),
+            automation: AutomationResource::new(catalog, definitions, item_priorities),
             inventory: InventoryResource(entries),
             harvest,
             player,
@@ -439,7 +443,7 @@ impl Content {
                 .map_err(|err| format!("{}: cannot load icon {}: {err}", item.id, item.icon))?;
             require(
                 icon.clone().try_cast::<Image>().is_ok() || icon.try_cast::<Texture2D>().is_ok(),
-                format!(
+                format_args!(
                     "{}: icon {} must be an Image or Texture2D",
                     item.id, item.icon
                 ),
@@ -479,7 +483,7 @@ impl RecipeDef {
     fn resolve(&self, ids: &Ids<'_>) -> Result<ProcessInfo> {
         require(
             self.ticks > 0 && !self.give.is_empty(),
-            format!(
+            format_args!(
                 "{}: a recipe needs positive ticks and at least one output",
                 self.id
             ),
@@ -497,7 +501,7 @@ impl RecipeDef {
             take.iter()
                 .chain(&give)
                 .all(|item| kinds.insert(item.archetype_id)),
-            format!(
+            format_args!(
                 "{}: each item must occur only once across the recipe inputs and outputs",
                 self.id
             ),
@@ -530,7 +534,7 @@ impl AutomationDef {
                 || !process
                     .as_ref()
                     .is_some_and(|recipe| recipe.take.is_empty()),
-            format!("{owner}: an input port requires an input inventory"),
+            format_args!("{owner}: an input port requires an input inventory"),
         )?;
         let info = AutomationInfo {
             item_id: lookup(ids, &self.item, Kind::Item, owner)?,
@@ -542,8 +546,8 @@ impl AutomationDef {
             rate: self.rate,
         };
         require(
-            info.valid(IVec2::from_array(size)),
-            format!("{owner}: invalid ports, rate or inventory limits for this recipe"),
+            info.is_valid(IVec2::from_array(size)),
+            format_args!("{owner}: invalid ports, rate or inventory limits for this recipe"),
         )?;
         Ok(info)
     }
@@ -553,7 +557,7 @@ impl StackDef {
     fn resolve(&self, ids: &Ids<'_>, owner: &str) -> Result<dataflow::Item> {
         require(
             self.amount > 0,
-            format!("{owner}: amount for {} must be positive", self.item),
+            format_args!("{owner}: amount for {} must be positive", self.item),
         )?;
         let archetype_id = lookup(ids, &self.item, Kind::Item, owner)?;
         Ok(dataflow::Item {
@@ -578,7 +582,7 @@ impl GeneratorDef {
             } => {
                 require(
                     (0.0..=1.0).contains(probability),
-                    format!("{owner}: probability must be between 0 and 1"),
+                    format_args!("{owner}: probability must be between 0 and 1"),
                 )?;
                 let Some(&(kind @ (Kind::Tile | Kind::Block), archetype_id)) =
                     ids.get(target.as_str())
@@ -609,7 +613,7 @@ impl GeneratorDef {
             Self::RandomEntity { target, density } => {
                 require(
                     (0.0..=1.0).contains(density),
-                    format!("{owner}: density must be between 0 and 1"),
+                    format_args!("{owner}: density must be between 0 and 1"),
                 )?;
                 let archetype_id = lookup(ids, target, Kind::Entity, &owner)?;
                 require(
@@ -617,7 +621,7 @@ impl GeneratorDef {
                         content.entities[usize::from(archetype_id)].behavior,
                         None | Some(Behavior::Wander(_))
                     ),
-                    format!("{owner}: {target} requires a special spawn system"),
+                    format_args!("{owner}: {target} requires a special spawn system"),
                 )?;
                 Ok(Box::new(RandomGenerator {
                     probability: *density,
@@ -634,18 +638,18 @@ impl GeneratorDef {
     }
 }
 
-fn require(valid: bool, reason: impl Into<String>) -> Result<()> {
-    if valid { Ok(()) } else { Err(reason.into()) }
+fn require(valid: bool, reason: impl ToString) -> Result<()> {
+    if valid { Ok(()) } else { Err(reason.to_string()) }
 }
 
 fn add_ids<'a>(ids: &mut Ids<'a>, kind: Kind, keys: impl Iterator<Item = &'a str>) -> Result<()> {
     for (index, key) in keys.enumerate() {
-        require(!key.trim().is_empty(), format!("empty {kind:?} ID"))?;
+        require(!key.trim().is_empty(), format_args!("empty {kind:?} ID"))?;
         let id = u16::try_from(index).map_err(|_| format!("too many {kind:?} definitions"))?;
-        require(id < u16::MAX, format!("too many {kind:?} definitions"))?;
+        require(id < u16::MAX, format_args!("too many {kind:?} definitions"))?;
         require(
             ids.insert(key, (kind, id)).is_none(),
-            format!("duplicate ID {key}"),
+            format_args!("duplicate ID {key}"),
         )?;
     }
     Ok(())
@@ -658,18 +662,10 @@ fn lookup(ids: &Ids<'_>, key: &str, kind: Kind, owner: &str) -> Result<u16> {
     }
 }
 
-fn resolve_drop(
-    ids: &Ids<'_>,
-    stack: Option<&StackDef>,
-    owner: &str,
-) -> Result<Option<dataflow::Item>> {
-    stack.map(|stack| stack.resolve(ids, owner)).transpose()
-}
-
 fn unique_role<T>(slot: &mut Option<T>, value: T, owner: &str, role: &str) -> Result<()> {
     require(
         slot.replace(value).is_none(),
-        format!("{owner}: duplicate {role} behavior"),
+        format_args!("{owner}: duplicate {role} behavior"),
     )
 }
 
@@ -689,7 +685,7 @@ fn validate_geometry(id: &str, rendering: Bounds, collision: Option<Bounds>) -> 
     let check = |field: &str, bounds| {
         require(
             rect(bounds).size().to_array().into_iter().all(positive),
-            format!("{id}: {field} needs finite coordinates with min < max"),
+            format_args!("{id}: {field} needs finite coordinates with min < max"),
         )
     };
     check("rendering_rect", rendering)?;
@@ -703,19 +699,19 @@ fn validate_path(id: &str, path: &str) -> Result<()> {
     require(
         path.strip_prefix("res://")
             .is_some_and(|path| !path.is_empty()),
-        format!("{id}: image path must start with res:// ({path})"),
+        format_args!("{id}: image path must start with res:// ({path})"),
     )
 }
 
 fn validate_sprites(id: &str, sprites: &[SpriteDef], min: usize) -> Result<()> {
     require(
         sprites.len() >= min,
-        format!("{id}: expected at least {min} sprite variants"),
+        format_args!("{id}: expected at least {min} sprite variants"),
     )?;
     for sprite in sprites {
         require(
             !sprite.images.is_empty() && (sprite.images.len() == 1 || sprite.step_tick > 0),
-            format!(
+            format_args!(
                 "{id}: each sprite needs frames and multi-frame sprites need a positive step_tick"
             ),
         )?;
@@ -738,13 +734,13 @@ fn load_sprites(id: &str, sprites: Vec<SpriteDef>) -> Result<Vec<core::SpriteInf
                         .map_err(|err| format!("{id}: cannot load sprite {path}: {err}"))?;
                     require(
                         !image.is_empty() && !image.is_compressed(),
-                        format!("{id}: sprite {path} must be an uncompressed, nonempty Image"),
+                        format_args!("{id}: sprite {path} must be an uncompressed, nonempty Image"),
                     )?;
                     let max = core::view::MAX_SPRITE_FRAME_SIZE;
                     require(
                         u32::try_from(image.get_width()).is_ok_and(|width| width <= max)
                             && u32::try_from(image.get_height()).is_ok_and(|height| height <= max),
-                        format!("{id}: sprite {path} exceeds the {max}×{max} frame size limit"),
+                        format_args!("{id}: sprite {path} exceeds the {max}×{max} frame size limit"),
                     )?;
                     Ok(image)
                 })
@@ -806,6 +802,8 @@ mod tests {
                 "replacement = \"item_grass\"",
                 "tile_grass",
             ),
+            ("give = [{ item = \"demo:ingot\"", "give = [{ item = \"demo:ore\"", "smelt_iron"),
+            ("ticks = 24", "ticks = 0", "mine_ore"),
             ("kind = \"wander\"", "kind = \"invalid\"", "invalid"),
             (
                 "rest_seconds = [1.0, 4.0]",

@@ -193,7 +193,7 @@ impl Dataflow {
         if !handler.can_remove(self, block_id) {
             return Err(DataflowError::RemovalDenied);
         }
-        self.item_storage.remove_owned(|owner| matches!(owner, InventoryOwner::Block(id, _) if id == block_id))?;
+        self.item_storage.remove_owned(item::Owner::Block(block_id))?;
         let block = self.block_field.remove(block_id)?;
         handler.on_remove(self, block_id);
         Ok(block)
@@ -294,7 +294,7 @@ impl Dataflow {
         if !handler.can_remove(self, entity_id) {
             return Err(DataflowError::RemovalDenied);
         }
-        self.item_storage.remove_owned(|owner| matches!(owner, InventoryOwner::Entity(id, _) if id == entity_id))?;
+        self.item_storage.remove_owned(item::Owner::Entity(entity_id))?;
         let entity = self.entity_field.remove(entity_id)?;
         handler.on_remove(self, entity_id);
         Ok(entity)
@@ -600,12 +600,12 @@ mod inventory_tests {
         let bag = flow.insert_inventory(Inventory { owner: InventoryOwner::Entity(entity, 9), max_stack: 8, max_variety: 1 }).unwrap();
         flow.insert_item(id, Item { archetype_id: 0, amount: 3 }).unwrap();
         let stack = Item { archetype_id: 0, amount: 2 };
-        flow.transfer_item(id, other, stack.clone()).unwrap();
+        flow.transfer_item(id, other, stack).unwrap();
         assert_eq!(flow.get_item_amount(id, 0).unwrap(), 1);
         assert_eq!(flow.get_item_capacity(other, 0).unwrap(), 6);
         assert_eq!(flow.get_inventory(other).unwrap().max_stack, 8);
         assert!(flow.get_item_archetype(0).is_ok());
-        assert!(matches!(flow.transfer_item(id, other, stack.clone()), Err(DataflowError::ItemError(ItemError::ItemConflict))));
+        assert!(matches!(flow.transfer_item(id, other, stack), Err(DataflowError::ItemError(ItemError::ItemConflict))));
         struct Deny;
         impl EventHandler<u64> for Deny {
             fn can_remove(&self, _: &Dataflow, _: u64) -> bool { false }

@@ -5,6 +5,7 @@ pub(crate) mod content;
 mod generator;
 pub mod inventory;
 mod item_entity;
+mod movement;
 mod particle;
 mod player;
 mod selection;

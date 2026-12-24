@@ -333,15 +333,7 @@ impl BlockField {
         self.spatial_index.find_rect(rect)
     }
 
-    // collision features
-
-    #[inline]
-    pub fn find_with_collision_point(&self, point: Vec2) -> impl Iterator<Item = &BlockId> {
-        self.find_with_collision_rect(Rect2::new(point, point))
-    }
-
-    #[inline]
-    pub fn find_with_collision_rect(&self, rect: Rect2) -> impl Iterator<Item = &BlockId> {
+    fn candidate_pages(&self, rect: Rect2) -> impl Iterator<Item = &BlockPage> {
         let bounds = self.broad_rect.as_rect2();
         let min = Self::find_page_coord(rect.min - bounds.max);
         let max = Self::find_page_coord(rect.max - bounds.min);
@@ -351,6 +343,18 @@ impl BlockField {
         let coords = (min.y..=max.y).flat_map(move |y| (min.x..=max.x).map(move |x| ivec2(x, y)));
         self.pages.iter().take(if scan { self.pages.len() } else { 0 })
             .chain(coords.take(if scan { 0 } else { usize::MAX }).filter_map(|coord| self.get_page(coord).ok()))
+    }
+
+    // collision features
+
+    #[inline]
+    pub fn find_with_collision_point(&self, point: Vec2) -> impl Iterator<Item = &BlockId> {
+        self.find_with_collision_rect(Rect2::new(point, point))
+    }
+
+    #[inline]
+    pub fn find_with_collision_rect(&self, rect: Rect2) -> impl Iterator<Item = &BlockId> {
+        self.candidate_pages(rect)
             .flat_map(|page| page.ids.iter().zip(&page.blocks))
             .filter_map(move |(id, object)| {
                 let kind = &self.archetypes[usize::from(object.archetype_id)];
@@ -368,15 +372,7 @@ impl BlockField {
 
     #[inline]
     pub fn find_with_hint_rect(&self, rect: Rect2) -> impl Iterator<Item = &BlockId> {
-        let bounds = self.broad_rect.as_rect2();
-        let min = Self::find_page_coord(rect.min - bounds.max);
-        let max = Self::find_page_coord(rect.max - bounds.min);
-        let count = (u64::from(min.x.abs_diff(max.x)) + 1)
-            .saturating_mul(u64::from(min.y.abs_diff(max.y)) + 1);
-        let scan = usize::try_from(count).ok().is_none_or(|n| n > self.pages.len());
-        let coords = (min.y..=max.y).flat_map(move |y| (min.x..=max.x).map(move |x| ivec2(x, y)));
-        self.pages.iter().take(if scan { self.pages.len() } else { 0 })
-            .chain(coords.take(if scan { 0 } else { usize::MAX }).filter_map(|coord| self.get_page(coord).ok()))
+        self.candidate_pages(rect)
             .flat_map(|page| page.ids.iter().zip(&page.blocks))
             .filter_map(move |(id, object)| {
                 let kind = &self.archetypes[object.archetype_id as usize];

@@ -187,8 +187,10 @@ impl EntityField {
 
         let page = self.pages.get_mut(page_id as usize).unwrap();
         let entity = page.entities.get_mut(local_id as usize).unwrap();
-        entity.variant = variant;
-        page.version += 1;
+        if entity.variant != variant {
+            entity.variant = variant;
+            page.version += 1;
+        }
         Ok(())
     }
 
@@ -198,8 +200,10 @@ impl EntityField {
 
         let page = self.pages.get_mut(page_id as usize).unwrap();
         let entity = page.entities.get_mut(local_id as usize).unwrap();
-        entity.tick = tick;
-        page.version += 1;
+        if entity.tick != tick {
+            entity.tick = tick;
+            page.version += 1;
+        }
         Ok(())
     }
 
@@ -282,15 +286,7 @@ impl EntityField {
         Ok(page)
     }
 
-    // collision features
-
-    #[inline]
-    pub fn find_with_collision_point(&self, point: Vec2) -> impl Iterator<Item = &EntityId> {
-        self.find_with_collision_rect(Rect2::new(point, point))
-    }
-
-    #[inline]
-    pub fn find_with_collision_rect(&self, rect: Rect2) -> impl Iterator<Item = &EntityId> {
+    fn candidate_pages(&self, rect: Rect2) -> impl Iterator<Item = &EntityPage> {
         let bounds = self.broad_rect.as_rect2();
         let min = Self::find_page_coord(rect.min - bounds.max);
         let max = Self::find_page_coord(rect.max - bounds.min);
@@ -300,6 +296,18 @@ impl EntityField {
         let coords = (min.y..=max.y).flat_map(move |y| (min.x..=max.x).map(move |x| ivec2(x, y)));
         self.pages.iter().take(if scan { self.pages.len() } else { 0 })
             .chain(coords.take(if scan { 0 } else { usize::MAX }).filter_map(|coord| self.get_page(coord).ok()))
+    }
+
+    // collision features
+
+    #[inline]
+    pub fn find_with_collision_point(&self, point: Vec2) -> impl Iterator<Item = &EntityId> {
+        self.find_with_collision_rect(Rect2::new(point, point))
+    }
+
+    #[inline]
+    pub fn find_with_collision_rect(&self, rect: Rect2) -> impl Iterator<Item = &EntityId> {
+        self.candidate_pages(rect)
             .flat_map(|page| page.ids.iter().zip(&page.entities))
             .filter_map(move |(id, object)| {
                 let kind = &self.archetypes[usize::from(object.archetype_id)];
@@ -317,15 +325,7 @@ impl EntityField {
 
     #[inline]
     pub fn find_with_hint_rect(&self, rect: Rect2) -> impl Iterator<Item = &EntityId> {
-        let bounds = self.broad_rect.as_rect2();
-        let min = Self::find_page_coord(rect.min - bounds.max);
-        let max = Self::find_page_coord(rect.max - bounds.min);
-        let count = (u64::from(min.x.abs_diff(max.x)) + 1)
-            .saturating_mul(u64::from(min.y.abs_diff(max.y)) + 1);
-        let scan = usize::try_from(count).ok().is_none_or(|n| n > self.pages.len());
-        let coords = (min.y..=max.y).flat_map(move |y| (min.x..=max.x).map(move |x| ivec2(x, y)));
-        self.pages.iter().take(if scan { self.pages.len() } else { 0 })
-            .chain(coords.take(if scan { 0 } else { usize::MAX }).filter_map(|coord| self.get_page(coord).ok()))
+        self.candidate_pages(rect)
             .flat_map(|page| page.ids.iter().zip(&page.entities))
             .filter_map(move |(id, object)| {
                 let kind = &self.archetypes[object.archetype_id as usize];
@@ -443,6 +443,17 @@ mod tests {
             }),
             Err(EntityError::InvalidId)
         );
+    }
+
+    #[test]
+    fn unchanged_entity_keeps_page_version() {
+        let mut field = make_entity_field();
+        let id = field.insert(Entity::default()).unwrap();
+        let version = field.pages[0].version;
+        field.modify_variant(id, 0).unwrap();
+        field.modify_tick(id, 0).unwrap();
+        field.r#move(id, Vec2::ZERO).unwrap();
+        assert_eq!(field.pages[0].version, version);
     }
 
     #[test]

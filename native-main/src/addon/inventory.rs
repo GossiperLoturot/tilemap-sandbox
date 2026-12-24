@@ -11,12 +11,12 @@ pub(super) struct InventoryResource(pub Vec<CatalogEntry>);
 
 impl Resource for InventoryResource {}
 
-pub fn catalog(f: &Dataflow) -> VarDictionary {
+pub fn catalog(flow: &Dataflow) -> VarDictionary {
     let mut result = VarDictionary::new();
-    let cell = f.find_resources::<InventoryResource>().unwrap();
+    let cell = flow.find_resources::<InventoryResource>().unwrap();
     let catalog = cell.borrow().unwrap();
     for entry in &catalog.0 {
-        let item = f.get_item_archetype(entry.id).unwrap();
+        let item = flow.get_item_archetype(entry.id).unwrap();
         result.set(
             entry.id,
             &vdict! {
@@ -29,46 +29,42 @@ pub fn catalog(f: &Dataflow) -> VarDictionary {
     result
 }
 
-pub(crate) fn items(f: &Dataflow, id: InventoryId) -> VarArray {
+pub(crate) fn items(flow: &Dataflow, id: InventoryId) -> VarArray {
     let mut rows = VarArray::new();
-    for stack in &f.get_item_page(id).unwrap().items {
-        let title = &f
-            .get_item_archetype(stack.archetype_id)
-            .unwrap()
-            .display_name;
+    for stack in &flow.get_item_page(id).unwrap().items {
         rows.push(
-            &vdict! {"title"=>title.as_str(),"kind"=>stack.archetype_id,"amount"=>stack.amount},
+            &vdict! {"kind" => stack.archetype_id, "amount" => stack.amount},
         );
     }
     rows
 }
 
-pub fn player_items(f: &Dataflow) -> VarArray {
-    PlayerSystem::inventory(f)
-        .map(|id| items(f, id))
+pub fn player_items(flow: &Dataflow) -> VarArray {
+    PlayerSystem::inventory(flow)
+        .map(|id| items(flow, id))
         .unwrap_or_default()
 }
 
 pub fn transfer(
-    f: &mut Dataflow,
+    flow: &mut Dataflow,
     bag: InventoryId,
-    inv: InventoryId,
-    key: u16,
+    inventory_id: InventoryId,
+    item_id: u16,
     amount: u32,
     deposit: bool,
 ) -> Result<(), &'static str> {
-    let (src, dst) = if deposit { (bag, inv) } else { (inv, bag) };
+    let (source, destination) = if deposit { (bag, inventory_id) } else { (inventory_id, bag) };
     let amount = amount
-        .min(f.get_item_amount(src, key).unwrap_or(0))
-        .min(f.get_item_capacity(dst, key).unwrap_or(0));
+        .min(flow.get_item_amount(source, item_id).unwrap_or(0))
+        .min(flow.get_item_capacity(destination, item_id).unwrap_or(0));
     if amount == 0 {
         return Err("在庫不足または移動先が満杯です");
     }
-    f.transfer_item(
-        src,
-        dst,
+    flow.transfer_item(
+        source,
+        destination,
         Item {
-            archetype_id: key,
+            archetype_id: item_id,
             amount,
         },
     )
