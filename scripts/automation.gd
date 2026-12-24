@@ -7,6 +7,7 @@ extends Control
 var catalog: Dictionary
 var kinds: Array
 var equipment_buttons: Dictionary
+var equipment_labels: Dictionary
 var selected: Variant = null
 
 func _ready():
@@ -28,7 +29,7 @@ func _ready():
 		var button := Button.new()
 		button.focus_mode = Control.FOCUS_NONE
 		var shortcut := "%d   " % (i + 1) if i < 4 else ""
-		button.text = " %s%s%s%s " % [shortcut, "→ " if info.input else "", info.title, " →" if info.output else ""]
+		equipment_labels[id] = "%s%s%s%s" % [shortcut, "→ " if info.input else "", info.title, " →" if info.output else ""]
 		button.pressed.connect(choose.bind(0,id))
 		hotbar.add_child(button)
 		hotbar.move_child(button, i)
@@ -41,16 +42,17 @@ func _ready():
 		window.transfer.connect(move_stack.bind(window == bag))
 	panel.enabled_changed.connect(toggle)
 	panel.dismantle.connect(dismantle)
-	field.notice.connect(message)
+	field.notice.connect(_on_field_notice)
 	field.equipment.connect(open_equipment)
 	$Refresh.timeout.connect(refresh)
 	choose(0)
+	refresh()
+	$Refresh.start()
 
 func message(text):
 	$Message.text = text
 
 func choose(mode, kind = -1):
-	$Refresh.stop()
 	field.choose(mode, kind, catalog[kind].size if catalog.has(kind) else Vector2i.ONE)
 	selected = null
 	for window in [bag, panel]:
@@ -66,7 +68,7 @@ func _unhandled_input(event):
 		match event.keycode:
 			KEY_1, KEY_2, KEY_3, KEY_4:
 				var index: int = event.keycode - KEY_1
-				if index < kinds.size():
+				if index < kinds.size() and not equipment_buttons[kinds[index]].disabled:
 					choose(0, kinds[index])
 			KEY_E, KEY_I: inventory()
 			KEY_ESCAPE: choose(0)
@@ -78,7 +80,6 @@ func inventory():
 	choose(0)
 	if not closing:
 		bag.show()
-		$Refresh.start()
 		refresh()
 
 func open_equipment(cell):
@@ -86,7 +87,6 @@ func open_equipment(cell):
 	selected = cell
 	bag.show()
 	panel.show()
-	$Refresh.start()
 	refresh()
 
 func move_stack(slot, key, deposit):
@@ -104,8 +104,25 @@ func dismantle():
 	if error.is_empty():
 		choose(0)
 	message(error)
+	refresh()
+
+func _on_field_notice(text: String):
+	message(text)
+	refresh()
 
 func refresh():
+	var player_items := Context.get_player_inventory()
+	var amounts := {}
+	for item in player_items:
+		amounts[item.kind] = item.amount
+	for id in equipment_buttons:
+		var amount: int = amounts.get(catalog[id].item_id, 0)
+		var button: Button = equipment_buttons[id]
+		button.text = " %s ×%d " % [equipment_labels[id], amount]
+		button.disabled = amount == 0
+	if field.kind >= 0 and equipment_buttons[field.kind].disabled:
+		equipment_buttons[field.kind].modulate = Color.WHITE
+		field.choose(0, -1, Vector2i.ONE)
 	if not bag.visible and not panel.visible:
 		return
 	var allow_deposit = false
@@ -116,4 +133,4 @@ func refresh():
 			return
 		panel.equipment(catalog[data.kind].title,data)
 		allow_deposit = data.slots.has(0)
-	bag.display(Context.get_player_inventory(), not allow_deposit)
+	bag.display(player_items, not allow_deposit)

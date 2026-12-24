@@ -1,5 +1,5 @@
 mod animal;
-mod automation;
+pub(crate) mod automation;
 mod breakable;
 pub(crate) mod content;
 mod generator;
@@ -10,7 +10,7 @@ mod player;
 mod selection;
 
 pub use animal::*;
-pub use automation::*;
+pub use automation::AutomationSystem;
 pub use breakable::BreakableSystem;
 pub use generator::*;
 pub use item_entity::ItemEntitySystem;

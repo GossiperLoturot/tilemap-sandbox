@@ -1,0 +1,13 @@
+[remap]
+
+importer="image"
+type="Image"
+uid="uid://dv4rlrwlp8d03"
+path="res://.godot/imported/equipment_chest.png-97d43d4511570cf320f42e3b779b0a21.image"
+
+[deps]
+
+source_file="res://images/equipment_chest.png"
+dest_files=["res://.godot/imported/equipment_chest.png-97d43d4511570cf320f42e3b779b0a21.image"]
+
+[params]

@@ -84,8 +84,15 @@ impl ItemEntitySystem {
             let next = e.coord.lerp(pos, (dt * settings.attraction_speed).clamp(0., 1.));
             if next.distance_squared(pos) < settings.pickup_radius.powi(2) {
                 let item = cell.borrow().unwrap().drops[&id].clone();
-                if f.insert_item(bag, item.clone()).is_ok() && f.remove_entity(id).is_err() {
-                    f.remove_item(bag, item).unwrap();
+                let capacity = f.get_item_capacity(bag, item.archetype_id).unwrap_or(0);
+                let collected = Item { amount: item.amount.min(capacity), ..item };
+                if collected.amount == 0 || f.insert_item(bag, collected.clone()).is_err() {
+                    continue;
+                }
+                if collected.amount < item.amount {
+                    cell.borrow_mut().unwrap().drops.get_mut(&id).unwrap().amount -= collected.amount;
+                } else if f.remove_entity(id).is_err() {
+                    f.remove_item(bag, collected).unwrap();
                 }
             } else {
                 let _ = f.move_entity(id, next);

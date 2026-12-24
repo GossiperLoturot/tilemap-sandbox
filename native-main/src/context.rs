@@ -37,25 +37,25 @@ impl Context {
     #[func]
     fn get_automation_catalog(&self) -> VarDictionary {
         let Some(ctx) = self.context.as_ref() else { return Default::default() };
-        addon::client::catalog(&ctx.dataflow)
+        addon::automation::catalog(&ctx.dataflow)
     }
 
     #[func]
     fn can_place_block(&self, kind: u16, coord: Vector2i) -> bool {
         let Some(ctx) = self.context.as_ref() else { return Default::default() };
-        addon::client::can_place(&ctx.dataflow, kind, IVec2::new(coord.x, coord.y))
+        addon::automation::can_place(&ctx.dataflow, kind, IVec2::new(coord.x, coord.y))
     }
 
     #[func]
     fn place_block(&mut self, kind: u16, coord: Vector2i) -> GString {
         let Some(ctx) = self.context.as_mut() else { return "未初期化".into() };
-        addon::client::place(&mut ctx.dataflow, kind, IVec2::new(coord.x, coord.y)).err().unwrap_or_default().into()
+        addon::automation::place(&mut ctx.dataflow, kind, IVec2::new(coord.x, coord.y)).err().unwrap_or_default().into()
     }
 
     #[func]
     fn inspect_block(&self, coord: Vector2i) -> VarDictionary {
         let Some(ctx) = self.context.as_ref() else { return Default::default() };
-        addon::client::inspect(&ctx.dataflow, IVec2::new(coord.x, coord.y))
+        addon::automation::inspect(&ctx.dataflow, IVec2::new(coord.x, coord.y))
     }
 
     #[func]
@@ -67,19 +67,19 @@ impl Context {
     #[func]
     fn transfer_item(&mut self, coord: Vector2i, slot: u16, item: u16, amount: u32, deposit: bool) -> GString {
         let Some(ctx) = self.context.as_mut() else { return "未初期化".into() };
-        addon::client::transfer(&mut ctx.dataflow, IVec2::new(coord.x, coord.y), slot, item, amount, deposit).err().unwrap_or_default().into()
+        addon::automation::transfer(&mut ctx.dataflow, IVec2::new(coord.x, coord.y), slot, item, amount, deposit).err().unwrap_or_default().into()
     }
 
     #[func]
     fn set_block_enabled(&mut self, coord: Vector2i, enabled: bool) -> GString {
         let Some(ctx) = self.context.as_mut() else { return "未初期化".into() };
-        addon::client::enable(&mut ctx.dataflow, IVec2::new(coord.x, coord.y), enabled).err().unwrap_or_default().into()
+        addon::automation::enable(&mut ctx.dataflow, IVec2::new(coord.x, coord.y), enabled).err().unwrap_or_default().into()
     }
 
     #[func]
     fn remove_block(&mut self, coord: Vector2i) -> GString {
         let Some(ctx) = self.context.as_mut() else { return "未初期化".into() };
-        addon::client::remove(&mut ctx.dataflow, IVec2::new(coord.x, coord.y)).err().unwrap_or_default().into()
+        addon::automation::remove(&mut ctx.dataflow, IVec2::new(coord.x, coord.y)).err().unwrap_or_default().into()
     }
 
 

@@ -1,13 +1,16 @@
-pub mod client;
+use super::{ItemEntitySystem, PlayerSystem, inventory};
 use ahash::AHashMap;
+use godot::prelude::{VarDictionary, Vector2i, vdict};
 use native_core::dataflow::{
-    BlockId, Dataflow, DataflowError, EventHandler, Inventory, InventoryOwner, Item, ItemChange, ItemError, Resource,
+    Block, BlockId, Dataflow, DataflowError, Entity, EventHandler, Inventory, InventoryId, InventoryOwner, Item, ItemChange, ItemError, Resource,
 };
-use native_core::IVec2;
+use native_core::{IVec2, Vec2};
 
 const INPUT: u16 = 0;
 const PROCESSING: u16 = 1;
 const OUTPUT: u16 = 2;
+
+type Outcome = Result<(), &'static str>;
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,6 +63,7 @@ pub(super) struct ProcessInfo {
 }
 
 pub(super) struct AutomationInfo {
+    pub(super) item_id: u16,
     pub(super) input: Option<Port>,
     pub(super) output: Option<Port>,
     pub(super) process: Option<ProcessInfo>,
@@ -101,6 +105,7 @@ impl AutomationInfo {
 struct AutomationState {
     elapsed: u32,
     draining: bool,
+    dismantling: bool,
 }
 
 pub(super) struct AutomationResource {
@@ -149,16 +154,245 @@ impl EventHandler<BlockId> for AutomationEventHandler {
     fn can_remove(&self, flow: &Dataflow, id: BlockId) -> bool {
         let cell = flow.find_resources::<AutomationResource>().unwrap();
         let Ok(resource) = cell.borrow() else { return false };
-        resource.states[&id].elapsed == 0
-            && [INPUT, PROCESSING, OUTPUT].into_iter().all(|slot| {
-                flow.get_block_inventory(id, slot).is_none_or(|inv| flow.get_item_page(inv).unwrap().items.is_empty())
-            })
+        resource.states.get(&id).is_some_and(|state| state.dismantling)
     }
 
     fn on_remove(&self, flow: &mut Dataflow, id: BlockId) {
         let cell = flow.find_resources::<AutomationResource>().unwrap();
         cell.borrow_mut().unwrap().states.remove(&id);
     }
+}
+
+pub(crate) fn catalog(f: &Dataflow) -> VarDictionary {
+    let cell = f.find_resources::<AutomationResource>().unwrap();
+    let r = cell.borrow().unwrap();
+
+    let mut result = VarDictionary::new();
+    for (id, name) in &r.catalog {
+        let info = &r.definitions[id];
+        let size = f.get_block_archetype(*id).unwrap().size;
+
+        result.set(
+            *id,
+            &vdict! {
+                "title" => name.as_str(), "input" => info.input.is_some(), "output" => info.output.is_some(),
+                "size" => Vector2i::new(size.x, size.y), "item_id" => info.item_id,
+            },
+        );
+    }
+    result
+}
+
+pub(crate) fn can_place(f: &Dataflow, kind: u16, c: IVec2) -> bool {
+    placement_item(f, kind, c).is_ok()
+}
+
+fn placement_item(f: &Dataflow, kind: u16, c: IVec2) -> Result<(InventoryId, Item), &'static str> {
+    let block = f.get_block_archetype(kind).map_err(|_| "設備ではありません")?;
+    let cell = f.find_resources::<AutomationResource>().map_err(|_| "設備ではありません")?;
+    let resource = cell.borrow().map_err(|_| "設備ではありません")?;
+    let info = resource.definitions.get(&kind).ok_or("設備ではありません")?;
+    if f.find_block_with_rect(block.rect(c)).next().is_some()
+        || block.collision_rect(c).is_some_and(|area| {
+            f.find_entity_with_collision_rect(area).any(|id| {
+                f.get_entity(*id).ok().and_then(|entity| {
+                    f.get_entity_archetype(entity.archetype_id).ok()?.collision_rect(entity.coord)
+                }).is_some_and(|body| area.min.cmplt(body.max).all() && body.min.cmplt(area.max).all())
+            })
+        })
+    {
+        return Err("ここには配置できません");
+    }
+    let bag = PlayerSystem::inventory(f).ok_or("プレイヤーがいません")?;
+    if f.get_item_amount(bag, info.item_id).unwrap_or(0) == 0 {
+        return Err("設備を所持していません");
+    }
+    Ok((bag, Item { archetype_id: info.item_id, amount: 1 }))
+}
+
+pub(crate) fn place(f: &mut Dataflow, kind: u16, c: IVec2) -> Outcome {
+    let (bag, item) = placement_item(f, kind, c)?;
+    f.remove_item(bag, item.clone()).map_err(|_| "設備を所持していません")?;
+    if f.insert_block(Block {
+        coord: c,
+        archetype_id: kind,
+        ..Default::default()
+    }).is_err() {
+        f.insert_item(bag, item).expect("restore equipment after failed placement");
+        return Err("配置できません");
+    }
+    Ok(())
+}
+
+fn target(f: &Dataflow, c: IVec2) -> Result<BlockId, &'static str> {
+    let id = *f.find_block_with_point(c).ok_or("設備がありません")?;
+    f.find_resources::<AutomationResource>()
+        .unwrap()
+        .borrow()
+        .unwrap()
+        .states
+        .contains_key(&id)
+        .then_some(id)
+        .ok_or("設備ではありません")
+}
+
+pub(crate) fn remove(f: &mut Dataflow, c: IVec2) -> Outcome {
+    let id = target(f, c)?;
+    let cell = f.find_resources::<AutomationResource>().map_err(|_| "設備がありません")?;
+    let block = f.get_block(id).map_err(|_| "設備がありません")?;
+    let size = f.get_block_archetype(block.archetype_id).map_err(|_| "設備がありません")?.size;
+    let center = block.coord.as_vec2() + size.as_vec2() * 0.5;
+    let item_id = cell.borrow().map_err(|_| "設備を撤去できません")?.definitions[&block.archetype_id].item_id;
+    let mut items = vec![Item { archetype_id: item_id, amount: 1 }];
+    for inv in [INPUT, PROCESSING, OUTPUT].into_iter().filter_map(|slot| f.get_block_inventory(id, slot)) {
+        items.extend_from_slice(&f.get_item_page(inv).map_err(|_| "在庫を読み込めません")?.items);
+    }
+
+    // Reserve every drop before deleting the block and its inventories.
+    let mut drops = Vec::with_capacity(items.len());
+    let result = (|| {
+        for item in items {
+            let coord = if drops.is_empty() {
+                center
+            } else {
+                let angle = (drops.len() % 8) as f32 * std::f32::consts::FRAC_PI_4;
+                center + Vec2::from_angle(angle) * 0.24
+            };
+            drops.push(ItemEntitySystem::spawn(f, coord, item).map_err(|_| "アイテムを生成できません")?);
+        }
+        cell.borrow_mut().map_err(|_| "設備を撤去できません")?.states.get_mut(&id)
+            .ok_or("設備がありません")?.dismantling = true;
+        f.remove_block(id).map_err(|_| "設備を撤去できません")?;
+        Ok(())
+    })();
+    if result.is_err() {
+        if let Ok(mut resource) = cell.borrow_mut() {
+            if let Some(state) = resource.states.get_mut(&id) {
+                state.dismantling = false;
+            }
+        }
+        for drop in drops {
+            f.remove_entity(drop).expect("discard drop for equipment that was not removed");
+        }
+    }
+    result
+}
+
+pub(super) fn limit_movement(f: &Dataflow, entity: &Entity, destination: Vec2) -> Vec2 {
+    let Ok(archetype) = f.get_entity_archetype(entity.archetype_id) else { return destination };
+    let Some(body) = archetype.collision_rect else { return destination };
+    let Ok(cell) = f.find_resources::<AutomationResource>() else { return destination };
+    let Ok(resource) = cell.borrow() else { return destination };
+    let mut position = entity.coord;
+    for axis in 0..2 {
+        let desired = destination[axis];
+        if desired == position[axis] {
+            continue;
+        }
+        let other_axis = 1 - axis;
+        let mut end = position;
+        end[axis] = desired;
+        let swept = (body + position).maximum(body + end);
+        let mut allowed = desired;
+        for block in f.find_block_with_collision_rect(swept).filter_map(|id| f.get_block(*id).ok()) {
+            if !resource.definitions.contains_key(&block.archetype_id) {
+                continue;
+            }
+            let Some(obstacle) = f.get_block_archetype(block.archetype_id).ok()
+                .and_then(|info| info.collision_rect(block.coord)) else { continue };
+            let near_side = obstacle.min - body.max;
+            let far_side = obstacle.max - body.min;
+            if position[other_axis] <= near_side[other_axis] || position[other_axis] >= far_side[other_axis] {
+                continue;
+            }
+            if desired > position[axis] && position[axis] <= near_side[axis] {
+                allowed = allowed.min(near_side[axis]);
+            } else if desired < position[axis] && position[axis] >= far_side[axis] {
+                allowed = allowed.max(far_side[axis]);
+            }
+        }
+        // The second axis starts at the clamped position so movement can slide along a wall.
+        position[axis] = allowed;
+    }
+    position
+}
+
+pub(crate) fn enable(f: &mut Dataflow, c: IVec2, enabled: bool) -> Outcome {
+    let id = target(f, c)?;
+    let cell = f.find_resources::<AutomationResource>().unwrap();
+    let mut r = cell.borrow_mut().unwrap();
+    let state = r.states.get_mut(&id).unwrap();
+    state.draining = !enabled;
+    Ok(())
+}
+
+pub(crate) fn inspect(f: &Dataflow, c: IVec2) -> VarDictionary {
+    let Ok(id) = target(f, c) else {
+        return Default::default();
+    };
+    let kind = f.get_block(id).unwrap().archetype_id;
+    let cell = f.find_resources::<AutomationResource>().unwrap();
+    let r = cell.borrow().unwrap();
+    let state = &r.states[&id];
+    let info = &r.definitions[&kind];
+    let ticks = info.process.as_ref().map_or(0, |p| p.ticks);
+    let enabled = !state.draining;
+    let status = if !enabled && state.elapsed == 0 {
+        "停止中"
+    } else if ticks > 0 && state.elapsed == ticks {
+        "出力満杯"
+    } else if !enabled {
+        "加工後に停止"
+    } else if state.elapsed > 0 {
+        "加工中"
+    } else if info.process.as_ref().is_some_and(|p| {
+        !p.take.is_empty()
+            && p.take.iter().any(|i| {
+                f.get_item_amount(f.get_block_inventory(id, INPUT).unwrap(), i.archetype_id)
+                    .unwrap()
+                    < i.amount
+            })
+    }) {
+        "材料不足"
+    } else {
+        "稼働中"
+    };
+    let mut slots = VarDictionary::new();
+    for slot in [INPUT, PROCESSING, OUTPUT] {
+        if let Some(inv) = f.get_block_inventory(id, slot) {
+            slots.set(slot, &inventory::items(f, inv));
+        }
+    }
+    vdict! {"kind"=>kind,"enabled"=>enabled,"status"=>status,"elapsed"=>state.elapsed,"ticks"=>ticks,"slots"=>&slots}
+}
+
+pub(crate) fn transfer(
+    f: &mut Dataflow,
+    c: IVec2,
+    slot: u16,
+    key: u16,
+    amount: u32,
+    deposit: bool,
+) -> Outcome {
+    let id = target(f, c)?;
+    let bag = PlayerSystem::inventory(f).ok_or("プレイヤーがいません")?;
+    let inv = f.get_block_inventory(id, slot).ok_or("在庫がありません")?;
+    if slot == PROCESSING || (deposit && slot != INPUT) {
+        return Err("移動できません");
+    }
+    if deposit {
+        let cell = f.find_resources::<AutomationResource>().unwrap();
+        let r = cell.borrow().unwrap();
+        let info = &r.definitions[&f.get_block(id).unwrap().archetype_id];
+        if info
+            .process
+            .as_ref()
+            .is_some_and(|p| !p.take.iter().any(|i| i.archetype_id == key))
+        {
+            return Err("材料が違います");
+        }
+    }
+    inventory::transfer(f, bag, inv, key, amount, deposit)
 }
 
 // system
@@ -294,28 +528,53 @@ impl AutomationSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::addon::{
+        PlayerEventHandler, PlayerResource, PlayerSettings,
+        item_entity::{DropSettings, ItemEntityEventHandler, ItemEntityResource},
+    };
     use native_core::{self as core, Vec2};
     use native_core::dataflow::{
-        Block, BlockFieldInfo, BlockInfo, DataflowInfo, EntityFieldInfo, EventHandlers, ItemInfo, ItemStorageInfo,
+        BlockFieldInfo, BlockInfo, DataflowInfo, EntityFieldInfo, EntityInfo, EventHandlers, ItemInfo, ItemStorageInfo,
         TileFieldInfo,
     };
     use std::rc::Rc;
 
-    pub(super) fn world(size: IVec2, configure: impl FnOnce(&mut AutomationResource)) -> Dataflow {
+    fn world(size: IVec2, configure: impl FnOnce(&mut AutomationResource)) -> Dataflow {
         let (blocks, items, mut resource) = crate::addon::content::automation_test_content();
         configure(&mut resource);
+        let equipment = resource.catalog.iter()
+            .map(|(id, _)| Item { archetype_id: resource.definitions[id].item_id, amount: 1 })
+            .collect::<Vec<_>>();
         let mut flow = Dataflow::new(DataflowInfo {
             tile_field: TileFieldInfo { tiles: vec![] },
-            entity_field: EntityFieldInfo { entities: vec![] },
+            entity_field: EntityFieldInfo {
+                entities: vec![
+                    EntityInfo {
+                        display_name: String::new(),
+                        description: String::new(),
+                        hint_rect: core::Rect2::new(Vec2::splat(-0.3), Vec2::splat(0.3)),
+                        collision_rect: Some(core::Rect2::new(Vec2::splat(-0.25), Vec2::splat(0.25))),
+                        y_sorting: false,
+                    },
+                    EntityInfo {
+                        display_name: String::new(),
+                        description: String::new(),
+                        hint_rect: core::Rect2::new(Vec2::splat(-0.3), Vec2::splat(0.3)),
+                        collision_rect: None,
+                        y_sorting: false,
+                    },
+                ],
+            },
             block_field: BlockFieldInfo {
                 blocks: blocks
                     .iter()
-                    .map(|name| BlockInfo {
+                    .enumerate()
+                    .map(|(index, name)| BlockInfo {
                         display_name: name.to_string(),
                         description: String::new(),
                         size,
                         hint_rect: core::Rect2::new(Vec2::splat(-4.0), Vec2::splat(4.0)),
-                        collision_rect: None,
+                        collision_rect: (index != 1).then(|| core::Rect2::new(Vec2::ZERO, size.as_vec2())),
                         y_sorting: false,
                     })
                     .collect(),
@@ -328,7 +587,7 @@ mod tests {
             },
             event_handlers: EventHandlers {
                 tiles: vec![],
-                entities: vec![],
+                entities: vec![Rc::new(PlayerEventHandler), Rc::new(ItemEntityEventHandler)],
                 blocks: blocks
                     .iter()
                     .map(|_| Rc::new(AutomationEventHandler) as Rc<dyn EventHandler<BlockId>>)
@@ -336,7 +595,22 @@ mod tests {
             },
         });
         flow.insert_resources(resource).unwrap();
+        flow.insert_resources(PlayerResource::new(PlayerSettings {
+            spawn: [0.0, 3.0], speed: 2.0, max_variety: 32, max_stack: 64,
+        })).unwrap();
+        flow.insert_resources(ItemEntityResource::new(1, DropSettings {
+            attraction_radius: 2.0, attraction_speed: 10.0, pickup_radius: 0.5,
+        })).unwrap();
+        let player = flow.insert_entity(Entity { coord: Vec2::new(0.0, 3.0), ..Default::default() }).unwrap();
+        let bag = flow.get_entity_inventory(player, 0).unwrap();
+        for item in equipment {
+            flow.insert_item(bag, item).unwrap();
+        }
         flow
+    }
+
+    fn equipment_item(f: &Dataflow, kind: u16) -> u16 {
+        f.find_resources::<AutomationResource>().unwrap().borrow().unwrap().definitions[&kind].item_id
     }
 
     fn place(flow: &mut Dataflow, kind: u16, x: i32) -> BlockId {
@@ -436,7 +710,7 @@ mod tests {
         run(&mut f, 46);
         assert_eq!(count(&f, chest, 1), 0);
         assert_eq!(count(&f, chest, 0), 0);
-        client::enable(&mut f, IVec2::X, false).unwrap();
+        enable(&mut f, IVec2::X, false).unwrap();
         f.insert_item(output, item(1, 64)).unwrap();
         run(&mut f, 3);
         assert_eq!(f.get_item_amount(processing, 0).unwrap(), 2);
@@ -446,13 +720,13 @@ mod tests {
         assert_eq!(f.get_item_amount(output, 1).unwrap(), 64);
         assert!(f.remove_block(id).is_err());
         f.remove_item(output, item(1, 64)).unwrap();
-        f.remove_block(id).unwrap();
+        remove(&mut f, IVec2::ZERO).unwrap();
         assert_eq!(place(&mut f, 0, 0), id);
         run(&mut f, 24);
         let output = f.get_block_inventory(id, OUTPUT).unwrap();
         assert_eq!(f.get_item_amount(output, 0).unwrap(), 1);
         f.remove_item(output, item(0, 1)).unwrap();
-        f.remove_block(id).unwrap();
+        remove(&mut f, IVec2::ZERO).unwrap();
     }
 
     #[test]
@@ -526,20 +800,116 @@ mod tests {
                 info.max_stack = 1;
             }
         });
-        for (kind, coord) in [IVec2::ZERO, IVec2::X, IVec2::ONE, IVec2::Y].into_iter().enumerate() {
-            f.insert_block(Block { coord, archetype_id: kind as u16, ..Default::default() }).unwrap();
-        }
-        f.insert_item(0, item(0, 1)).unwrap();
+        let coords = [IVec2::ZERO, IVec2::X, IVec2::ONE, IVec2::Y];
+        let blocks: [BlockId; 4] = std::array::from_fn(|kind| {
+            f.insert_block(Block { coord: coords[kind], archetype_id: kind as u16, ..Default::default() }).unwrap()
+        });
+        let inventories = blocks.map(|id| f.get_block_inventory(id, INPUT).unwrap());
+        f.insert_item(inventories[0], item(0, 1)).unwrap();
         run(&mut f, 9);
         assert_eq!(count(&f, 1, 0), 1);
-        for id in [0, 2, 3] {
-            f.insert_item(id, item(0, 1)).unwrap();
+        for index in [0, 2, 3] {
+            f.insert_item(inventories[index], item(0, 1)).unwrap();
         }
-        let version = f.get_item_page(0).unwrap().version;
+        let version = f.get_item_page(inventories[0]).unwrap().version;
         run(&mut f, 10);
-        assert_eq!(f.get_item_page(0).unwrap().version, version);
-        for id in 0..4 {
+        assert_eq!(f.get_item_page(inventories[0]).unwrap().version, version);
+        for id in blocks {
             assert_eq!(count(&f, id, 0), 1);
         }
+    }
+
+    #[test]
+    fn finish_before_stopping() {
+        let mut f = world(IVec2::ONE, |_| {});
+        super::place(&mut f, 0, IVec2::ZERO).unwrap();
+        assert!(super::place(&mut f, 1, IVec2::ZERO).is_err());
+        AutomationSystem::process(&mut f, 1).unwrap();
+        enable(&mut f, IVec2::ZERO, false).unwrap();
+        AutomationSystem::process(&mut f, 100).unwrap();
+        let inv = f
+            .get_block_inventory(target(&f, IVec2::ZERO).unwrap(), OUTPUT)
+            .unwrap();
+        assert_eq!(f.get_item_amount(inv, 0).unwrap(), 1);
+        assert!(f.remove_block(target(&f, IVec2::ZERO).unwrap()).is_err());
+        enable(&mut f, IVec2::ZERO, true).unwrap();
+        AutomationSystem::process(&mut f, 24).unwrap();
+        assert_eq!(f.get_item_amount(inv, 0).unwrap(), 2);
+    }
+
+    #[test]
+    fn placement_consumes_stock_and_checks_collision() {
+        let mut f = world(IVec2::ONE, |_| {});
+        let bag = PlayerSystem::inventory(&f).unwrap();
+        let miner = equipment_item(&f, 0);
+        let belt = equipment_item(&f, 1);
+        let player_cell = IVec2::new(0, 3);
+        assert!(!can_place(&f, 0, player_cell));
+        assert!(super::place(&mut f, 0, player_cell).is_err());
+        assert_eq!(f.get_item_amount(bag, miner).unwrap(), 1);
+
+        super::place(&mut f, 1, player_cell).unwrap();
+        assert_eq!(f.get_item_amount(bag, belt).unwrap(), 0);
+        assert!(super::place(&mut f, 1, IVec2::ZERO).is_err());
+
+        super::place(&mut f, 0, IVec2::ZERO).unwrap();
+        assert_eq!(f.get_item_amount(bag, miner).unwrap(), 0);
+        remove(&mut f, IVec2::ZERO).unwrap();
+        let player = PlayerSystem::current(&f).unwrap();
+        f.move_entity(player, Vec2::splat(0.5)).unwrap();
+        ItemEntitySystem::process(&mut f, 0.1);
+        assert_eq!(f.get_item_amount(bag, miner).unwrap(), 1);
+        super::place(&mut f, 0, IVec2::X).unwrap();
+        assert_eq!(f.get_item_amount(bag, miner).unwrap(), 0);
+    }
+
+    #[test]
+    fn solid_equipment_stops_fast_movement_and_belts_allow_crossing() {
+        let mut f = world(IVec2::ONE, |_| {});
+        place(&mut f, 0, 2);
+        place(&mut f, 1, 1);
+        let mut player = f.get_entity(PlayerSystem::current(&f).unwrap()).unwrap().clone();
+        player.coord = Vec2::splat(0.5);
+        assert_eq!(limit_movement(&f, &player, Vec2::new(1.5, 0.5)), Vec2::new(1.5, 0.5));
+        assert_eq!(limit_movement(&f, &player, Vec2::new(4.0, 0.5)), Vec2::new(1.75, 0.5));
+        player.coord = Vec2::new(1.75, 0.5);
+        assert_eq!(limit_movement(&f, &player, Vec2::new(3.0, 1.5)), Vec2::new(1.75, 1.5));
+    }
+
+    #[test]
+    fn dismantling_preserves_raw_materials_and_supports_partial_pickup() {
+        let mut f = world(IVec2::ONE, |_| {});
+        let furnace = place(&mut f, 2, 0);
+        let chest = place(&mut f, 3, 5);
+        let [input, processing, output] = [INPUT, PROCESSING, OUTPUT]
+            .map(|slot| f.get_block_inventory(furnace, slot).unwrap());
+        f.insert_item(input, item(0, 5)).unwrap();
+        f.insert_item(output, item(1, 6)).unwrap();
+        run(&mut f, 1);
+        assert_eq!(f.get_item_amount(processing, 0).unwrap(), 2);
+
+        let drops = f.find_resources::<ItemEntityResource>().unwrap();
+        let held = drops.borrow_mut().unwrap();
+        assert!(remove(&mut f, IVec2::ZERO).is_err());
+        assert_eq!(f.get_item_amount(input, 0).unwrap(), 3);
+        assert!(held.drops.is_empty());
+        drop(held);
+        remove(&mut f, IVec2::ZERO).unwrap();
+        assert!(f.get_block(furnace).is_err());
+        let furnace_item = equipment_item(&f, 2);
+        let mut contents = drops.borrow().unwrap().drops.values()
+            .map(|stack| (stack.archetype_id, stack.amount)).collect::<Vec<_>>();
+        contents.sort_unstable();
+        assert_eq!(contents, [(0, 2), (0, 3), (1, 6), (furnace_item, 1)]);
+
+        let chest_input = f.get_block_inventory(chest, INPUT).unwrap();
+        f.insert_item(chest_input, item(0, 200)).unwrap();
+        remove(&mut f, IVec2::new(5, 0)).unwrap();
+        let player = PlayerSystem::current(&f).unwrap();
+        let bag = PlayerSystem::inventory(&f).unwrap();
+        f.move_entity(player, Vec2::new(5.5, 0.5)).unwrap();
+        ItemEntitySystem::process(&mut f, 0.1);
+        assert_eq!(f.get_item_amount(bag, 0).unwrap(), 64);
+        assert!(drops.borrow().unwrap().drops.values().any(|stack| *stack == item(0, 136)));
     }
 }

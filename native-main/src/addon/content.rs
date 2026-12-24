@@ -25,6 +25,8 @@ type Bounds = [[f32; 2]; 2];
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Content {
+    #[serde(default)]
+    starting_items: Vec<StackDef>,
     tiles: Vec<TileDef>,
     blocks: Vec<BlockDef>,
     entities: Vec<EntityDef>,
@@ -132,6 +134,7 @@ struct BlockHarvestDef {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AutomationDef {
+    item: String,
     input: Option<Port>,
     output: Option<Port>,
     recipe: Option<String>,
@@ -174,6 +177,7 @@ struct Resolved {
     inventory: InventoryResource,
     harvest: BreakableResource,
     player: (u16, PlayerSettings),
+    starting_items: Vec<dataflow::Item>,
     drop: (u16, DropSettings),
     particle: (u16, ParticleSettings),
 }
@@ -352,12 +356,27 @@ impl Content {
             .enumerate()
             .map(|(i, generator)| generator.resolve(&ids, self, i))
             .collect::<Result<_>>()?;
+        let player = player.ok_or("missing entity with player behavior")?;
+        let starting_items = self
+            .starting_items
+            .iter()
+            .map(|stack| stack.resolve(&ids, "starting_items"))
+            .collect::<Result<Vec<_>>>()?;
+        let mut starting_kinds = ahash::AHashSet::new();
+        require(
+            u32::try_from(starting_items.len()).is_ok_and(|count| count <= player.1.max_variety)
+                && starting_items.iter().all(|item| {
+                    item.amount <= player.1.max_stack && starting_kinds.insert(item.archetype_id)
+                }),
+            "starting_items: duplicate item or starting items exceed the player's inventory limits",
+        )?;
         Ok(Resolved {
             generators,
             automation: AutomationResource::new(catalog, definitions, names),
             inventory: InventoryResource(entries),
             harvest,
-            player: player.ok_or("missing entity with player behavior")?,
+            player,
+            starting_items,
             drop: drop.ok_or("missing entity with item_drop behavior")?,
             particle: particle.ok_or("missing entity with break_particle behavior")?,
         })
@@ -437,6 +456,7 @@ impl Content {
             inventory,
             harvest,
             player,
+            starting_items,
             drop,
             particle,
         } = resolved;
@@ -445,9 +465,8 @@ impl Content {
         builder.add_resource(move |_| inventory);
         builder.add_resource(move |_| harvest);
         builder.add_resource(move |_| PlayerResource::new(player.1));
-        builder.add_resource(move |_| PlayerSpawnResource {
-            archetype_id: player.0,
-            coord: Vec2::from_array(player.1.spawn),
+        builder.add_resource(move |_| {
+            PlayerSpawnResource::new(player.0, Vec2::from_array(player.1.spawn), starting_items)
         });
         builder.add_resource(|_| AnimalResource::new());
         builder.add_resource(move |_| ItemEntityResource::new(drop.0, drop.1));
@@ -514,6 +533,7 @@ impl AutomationDef {
             format!("{owner}: an input port requires an input inventory"),
         )?;
         let info = AutomationInfo {
+            item_id: lookup(ids, &self.item, Kind::Item, owner)?,
             input: self.input,
             output: self.output,
             process,
@@ -769,7 +789,8 @@ mod tests {
         assert_eq!(resolved.automation.catalog.len(), 4);
         assert_eq!(resolved.harvest.tiles.len(), 1);
         assert_eq!(resolved.harvest.blocks.len(), 5);
-        assert_eq!(resolved.inventory.0.len(), 6);
+        assert_eq!(resolved.inventory.0.len(), 10);
+        assert_eq!(resolved.starting_items.len(), 4);
     }
 
     #[test]
@@ -800,6 +821,16 @@ mod tests {
                 "item = \"demo:ingot\"",
                 "item = \"tile_grass\"",
                 "smelt_iron",
+            ),
+            (
+                "automation = { item = \"demo:miner_item\"",
+                "automation = { item = \"tile_grass\"",
+                "demo:miner",
+            ),
+            (
+                "item = \"demo:miner_item\", amount = 1",
+                "item = \"demo:miner_item\", amount = 65",
+                "starting_items",
             ),
             ("probability = 0.75", "probability = nan", "generators[1]"),
         ] {

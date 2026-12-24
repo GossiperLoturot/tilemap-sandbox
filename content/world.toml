@@ -1,5 +1,11 @@
 # Content IDs are shared across all kinds. Arrays preserve registration and display order.
 # Rectangles are [[min_x, min_y], [max_x, max_y]] in world units.
+starting_items = [
+    { item = "demo:miner_item", amount = 1 },
+    { item = "demo:belt_item", amount = 1 },
+    { item = "demo:furnace_item", amount = 1 },
+    { item = "demo:chest_item", amount = 1 },
+]
 
 [[tiles]]
 id = "tile_dirt"
@@ -60,32 +66,35 @@ id = "demo:miner"
 display_name = "採掘機"
 size = [1, 1]
 rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
-sprites = [{ images = ["res://images/dirt.webp"] }]
-automation = { max_variety = 4, max_stack = 64, rate = 1, output = { direction = "east", offset = 0 }, recipe = "mine_ore" }
+collision_rect = [[0.0, 0.0], [1.0, 1.0]]
+sprites = [{ images = ["res://images/equipment_miner.png"] }]
+automation = { item = "demo:miner_item", max_variety = 4, max_stack = 64, rate = 1, output = { direction = "east", offset = 0 }, recipe = "mine_ore" }
 
 [[blocks]]
 id = "demo:belt"
 display_name = "ベルト"
 size = [1, 1]
 rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
-sprites = [{ images = ["res://images/fallenleaves.webp"] }]
-automation = { max_variety = 1, max_stack = 2, rate = 1, input = { direction = "west", offset = 0 }, output = { direction = "east", offset = 0 } }
+sprites = [{ images = ["res://images/equipment_belt.png"] }]
+automation = { item = "demo:belt_item", max_variety = 1, max_stack = 2, rate = 1, input = { direction = "west", offset = 0 }, output = { direction = "east", offset = 0 } }
 
 [[blocks]]
 id = "demo:furnace"
 display_name = "炉"
 size = [1, 1]
 rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
-sprites = [{ images = ["res://images/mixpebbles.webp"] }]
-automation = { max_variety = 4, max_stack = 64, rate = 1, input = { direction = "west", offset = 0 }, output = { direction = "east", offset = 0 }, recipe = "smelt_iron" }
+collision_rect = [[0.0, 0.0], [1.0, 1.0]]
+sprites = [{ images = ["res://images/equipment_furnace.png"] }]
+automation = { item = "demo:furnace_item", max_variety = 4, max_stack = 64, rate = 1, input = { direction = "west", offset = 0 }, output = { direction = "east", offset = 0 }, recipe = "smelt_iron" }
 
 [[blocks]]
 id = "demo:chest"
 display_name = "箱"
 size = [1, 1]
 rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
-sprites = [{ images = ["res://images/grass.webp"] }]
-automation = { max_variety = 4, max_stack = 256, rate = 1, input = { direction = "west", offset = 0 } }
+collision_rect = [[0.0, 0.0], [1.0, 1.0]]
+sprites = [{ images = ["res://images/equipment_chest.png"] }]
+automation = { item = "demo:chest_item", max_variety = 4, max_stack = 256, rate = 1, input = { direction = "west", offset = 0 } }
 
 [[entities]]
 id = "entity_player"
@@ -192,6 +201,30 @@ id = "item_wood"
 display_name = "木材"
 icon = "res://images/wood.webp"
 description = "オークの木から採集"
+
+[[items]]
+id = "demo:miner_item"
+display_name = "採掘機"
+icon = "res://images/equipment_miner.png"
+description = "鉄鉱石を採掘する設備"
+
+[[items]]
+id = "demo:belt_item"
+display_name = "ベルト"
+icon = "res://images/equipment_belt.png"
+description = "設備間でアイテムを運ぶ"
+
+[[items]]
+id = "demo:furnace_item"
+display_name = "炉"
+icon = "res://images/equipment_furnace.png"
+description = "鉄鉱石を鉄インゴットに精錬する"
+
+[[items]]
+id = "demo:chest_item"
+display_name = "箱"
+icon = "res://images/equipment_chest.png"
+description = "搬送されたアイテムを保管する"
 
 [[recipes]]
 id = "mine_ore"

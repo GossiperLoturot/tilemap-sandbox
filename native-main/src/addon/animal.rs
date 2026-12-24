@@ -118,8 +118,12 @@ impl AnimalSystem {
                         let distance = difference.length();
                         let direction = difference / distance;
                         let velocity = distance.min(data.speed * delta_secs);
-                        let new_coord = entity.coord + direction * velocity;
+                        let step_target = entity.coord + direction * velocity;
+                        let new_coord = super::automation::limit_movement(dataflow, &entity, step_target);
                         dataflow.move_entity(data.entity_id, new_coord).unwrap();
+                        if new_coord != step_target {
+                            data.state = AnimalDataState::WaitStart;
+                        }
                     } else {
                         data.state = AnimalDataState::WaitStart;
                     }

@@ -1,0 +1,13 @@
+[remap]
+
+importer="image"
+type="Image"
+uid="uid://b2nwm0lmu0jf1"
+path="res://.godot/imported/equipment_furnace.png-213b3585e9c6acde513a2ad3db00d9e1.image"
+
+[deps]
+
+source_file="res://images/equipment_furnace.png"
+dest_files=["res://.godot/imported/equipment_furnace.png-213b3585e9c6acde513a2ad3db00d9e1.image"]
+
+[params]

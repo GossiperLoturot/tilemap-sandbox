@@ -99,7 +99,8 @@ impl PlayerSystem {
             let is_move = input.length_squared() > f32::EPSILON;
 
             if is_move {
-                let new_coord = entity.coord + resource.settings.speed * input * delta_secs;
+                let destination = entity.coord + resource.settings.speed * input * delta_secs;
+                let new_coord = super::automation::limit_movement(dataflow, &entity, destination);
 
                 entity.coord = new_coord;
 
@@ -149,24 +150,42 @@ impl PlayerSystem {
 // spawn mod
 
 pub struct PlayerSpawnResource {
-    pub archetype_id: u16,
-    pub coord: Vec2,
+    archetype_id: u16,
+    coord: Vec2,
+    starting_items: Vec<dataflow::Item>,
 }
 
 impl dataflow::Resource for PlayerSpawnResource {}
+
+impl PlayerSpawnResource {
+    pub(super) fn new(archetype_id: u16, coord: Vec2, starting_items: Vec<dataflow::Item>) -> Self {
+        Self { archetype_id, coord, starting_items }
+    }
+}
 
 pub struct PlayerSpawnSystem;
 
 impl PlayerSpawnSystem {
     pub fn spawn(dataflow: &mut dataflow::Dataflow) -> Result<(), PlayerError> {
         let resource = dataflow.find_resources::<PlayerSpawnResource>()?;
-        let resource = resource.borrow().map_err(dataflow::DataflowError::from)?;
+        let mut resource = resource.borrow_mut().map_err(dataflow::DataflowError::from)?;
 
-        dataflow.insert_entity(dataflow::Entity {
+        let id = dataflow.insert_entity(dataflow::Entity {
             archetype_id: resource.archetype_id,
             coord: resource.coord,
             ..Default::default()
         })?;
+        if !resource.starting_items.is_empty() {
+            let inventory_id = dataflow.get_entity_inventory(id, 0).expect("player inventory created on spawn");
+            let changes = resource.starting_items.iter().cloned()
+                .map(|item| dataflow::ItemChange::Insert { inventory_id, item })
+                .collect::<Vec<_>>();
+            if let Err(error) = dataflow.apply_item_changes(&changes) {
+                dataflow.remove_entity(id).expect("undo failed player spawn");
+                return Err(error.into());
+            }
+            resource.starting_items.clear();
+        }
 
         Ok(())
     }
@@ -208,7 +227,7 @@ impl From<dataflow::DataflowError> for PlayerError {
 
 #[cfg(test)]
 mod tests {
-    use super::{PlayerEventHandler, PlayerResource, PlayerSettings};
+    use super::{PlayerEventHandler, PlayerResource, PlayerSettings, PlayerSpawnResource, PlayerSpawnSystem, PlayerSystem};
     use native_core::{dataflow::*, Rect2, Vec2};
 
     #[test]
@@ -235,13 +254,16 @@ mod tests {
         });
         flow.insert_resources(PlayerResource::new(PlayerSettings { spawn: [0.0; 2], speed: 2.0, max_variety: 32, max_stack: 64 })).unwrap();
 
-        let player = flow.insert_entity(Entity::default()).unwrap();
+        flow.insert_resources(PlayerSpawnResource::new(0, Vec2::ZERO, vec![Item { archetype_id: 0, amount: 3 }])).unwrap();
+        PlayerSpawnSystem::spawn(&mut flow).unwrap();
+        let player = PlayerSystem::current(&flow).unwrap();
         let inventory_id = flow.get_entity_inventory(player, 0).unwrap();
-        flow.insert_item(inventory_id, Item { archetype_id: 0, amount: 3 }).unwrap();
+        assert_eq!(flow.get_item_amount(inventory_id, 0).unwrap(), 3);
         flow.remove_entity(player).unwrap();
         assert!(flow.get_inventory(inventory_id).is_err());
 
-        let player = flow.insert_entity(Entity::default()).unwrap();
+        PlayerSpawnSystem::spawn(&mut flow).unwrap();
+        let player = PlayerSystem::current(&flow).unwrap();
         let inventory_id = flow.get_entity_inventory(player, 0).unwrap();
         assert_eq!(flow.get_item_amount(inventory_id, 0).unwrap(), 0);
     }
