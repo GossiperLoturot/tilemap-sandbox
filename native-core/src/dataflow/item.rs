@@ -4,6 +4,7 @@ pub type InventoryId = u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InventoryOwner {
+    Base,
     Block(BlockId, u16),
     Entity(EntityId, u16),
 }
@@ -100,6 +101,7 @@ impl ItemPage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Owner {
+    Base,
     Block(BlockId),
     Entity(EntityId),
 }
@@ -142,6 +144,7 @@ impl ItemStorage {
         assert!(self.pages.len() <= u32::MAX as usize, "capacity overflow");
         let page_id = self.pages.len() as u32;
         let (owner, slot) = match inventory.owner {
+            InventoryOwner::Base => (Owner::Base, 0),
             InventoryOwner::Block(id, slot) => (Owner::Block(id), slot),
             InventoryOwner::Entity(id, slot) => (Owner::Entity(id), slot),
         };
@@ -189,6 +192,20 @@ impl ItemStorage {
         let inventory = self.inventories.get(page_id).unwrap();
 
         Ok(inventory)
+    }
+
+    pub fn base(&self) -> Option<InventoryId> {
+        Some(self.owner_index.get(&Owner::Base)?.first()?.1)
+    }
+
+    pub fn resize_base(&mut self, limit: u32) -> Result<(), ItemError> {
+        let id = self.base().ok_or(ItemError::InventoryConflict)?;
+        let index = self.page_index(id)?;
+        if self.pages[index].items.iter().any(|i| i.amount > limit) {
+            return Err(ItemError::InventoryConflict);
+        }
+        self.inventories[index].max_stack = limit;
+        Ok(())
     }
 
     pub fn get_block_inventory(&self, block: BlockId, slot: u16) -> Option<InventoryId> {

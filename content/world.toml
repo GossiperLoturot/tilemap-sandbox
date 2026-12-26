@@ -1,8 +1,19 @@
+craft_limit = 100
+warehouse_capacity = 128
+storage_capacity = 64
+ticks_per_cell = 4
+
 # Content IDs are shared across all kinds. Arrays preserve registration and display order.
 # Rectangles are [[min_x, min_y], [max_x, max_y]] in world units.
 starting_items = [
+    { item = "demo:warehouse_item", amount = 2 },
+    { item = "demo:storage_item", amount = 2 },
+    { item = "demo:inlet_item", amount = 2 },
+    { item = "demo:outlet_item", amount = 2 },
+    { item = "demo:assembler_item", amount = 2 },
+    { item = "demo:potion", amount = 12 },
     { item = "demo:miner_item", amount = 1 },
-    { item = "demo:belt_item", amount = 1 },
+    { item = "demo:belt_item", amount = 12 },
     { item = "demo:furnace_item", amount = 1 },
     { item = "demo:chest_item", amount = 1 },
 ]
@@ -68,7 +79,7 @@ size = [1, 1]
 rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
 collision_rect = [[0.0, 0.0], [1.0, 1.0]]
 sprites = [{ images = ["res://images/equipment_miner.png"] }]
-automation = { item = "demo:miner_item", max_variety = 4, max_stack = 64, rate = 1, output = { direction = "east", offset = 0 }, recipe = "mine_ore" }
+automation = { item = "demo:miner_item", max_variety = 4, max_stack = 64, rate = 1, output = true, recipe = "mine_ore" }
 
 [[blocks]]
 id = "demo:belt"
@@ -76,7 +87,7 @@ display_name = "ベルト"
 size = [1, 1]
 rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
 sprites = [{ images = ["res://images/equipment_belt.png"] }]
-automation = { item = "demo:belt_item", max_variety = 1, max_stack = 2, rate = 1, input = { direction = "west", offset = 0 }, output = { direction = "east", offset = 0 } }
+automation = { belt = true, item = "demo:belt_item", max_variety = 1, max_stack = 2, rate = 1, input = true, output = true }
 
 [[blocks]]
 id = "demo:furnace"
@@ -85,7 +96,7 @@ size = [1, 1]
 rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
 collision_rect = [[0.0, 0.0], [1.0, 1.0]]
 sprites = [{ images = ["res://images/equipment_furnace.png"] }]
-automation = { item = "demo:furnace_item", max_variety = 4, max_stack = 64, rate = 1, input = { direction = "west", offset = 0 }, output = { direction = "east", offset = 0 }, recipe = "smelt_iron" }
+automation = { item = "demo:furnace_item", max_variety = 4, max_stack = 64, rate = 1, input = true, output = true, recipe = "smelt_iron" }
 
 [[blocks]]
 id = "demo:chest"
@@ -94,7 +105,7 @@ size = [1, 1]
 rendering_rect = [[0.0, 0.0], [1.0, 1.0]]
 collision_rect = [[0.0, 0.0], [1.0, 1.0]]
 sprites = [{ images = ["res://images/equipment_chest.png"] }]
-automation = { item = "demo:chest_item", max_variety = 4, max_stack = 256, rate = 1, input = { direction = "west", offset = 0 } }
+automation = { item = "demo:chest_item", max_variety = 4, max_stack = 256, rate = 1, input = true }
 
 [[entities]]
 id = "entity_player"
@@ -233,6 +244,8 @@ give = [{ item = "demo:ore", amount = 1 }]
 
 [[recipes]]
 id = "smelt_iron"
+craft_score = 20
+required_machine = "demo:furnace"
 ticks = 48
 take = [{ item = "demo:ore", amount = 2 }]
 give = [{ item = "demo:ingot", amount = 1 }]
@@ -276,3 +289,163 @@ probability = 0.04
 method = "random_entity"
 target = "entity_bird"
 density = 0.01
+
+[[blocks]]
+id = "demo:warehouse"
+display_name = "倉庫"
+size = [2, 2]
+rendering_rect = [[0.0,0.0],[2.0,2.0]]
+collision_rect = [[0.0,0.0],[2.0,2.0]]
+sprites = [{ images = ["res://images/equipment_chest.png"] }]
+automation = { role = "warehouse", item = "demo:warehouse_item", max_variety = 4, max_stack = 64, rate = 1 }
+
+[[items]]
+id = "demo:warehouse_item"
+display_name = "倉庫"
+icon = "res://images/equipment_chest.png"
+
+[[blocks]]
+id = "demo:storage"
+display_name = "保管ユニット"
+size = [1, 1]
+rendering_rect = [[0.0,0.0],[1.0,1.0]]
+collision_rect = [[0.0,0.0],[1.0,1.0]]
+sprites = [{ images = ["res://images/equipment_chest.png"] }]
+automation = { role = "storage", item = "demo:storage_item", max_variety = 4, max_stack = 64, rate = 1 }
+
+[[items]]
+id = "demo:storage_item"
+display_name = "保管ユニット"
+icon = "res://images/equipment_chest.png"
+
+[[blocks]]
+id = "demo:inlet"
+display_name = "搬入口"
+size = [1, 1]
+rendering_rect = [[0.0,0.0],[1.0,1.0]]
+collision_rect = [[0.0,0.0],[1.0,1.0]]
+sprites = [{ images = ["res://images/equipment_belt.png"] }]
+automation = { role = "inlet", item = "demo:inlet_item", max_variety = 4, max_stack = 64, rate = 1, input = true }
+
+[[items]]
+id = "demo:inlet_item"
+display_name = "搬入口"
+icon = "res://images/equipment_belt.png"
+
+[[blocks]]
+id = "demo:outlet"
+display_name = "搬出口"
+size = [1, 1]
+rendering_rect = [[0.0,0.0],[1.0,1.0]]
+collision_rect = [[0.0,0.0],[1.0,1.0]]
+sprites = [{ images = ["res://images/equipment_belt.png"] }]
+automation = { role = "outlet", item = "demo:outlet_item", max_variety = 4, max_stack = 64, rate = 1, output = true }
+
+[[items]]
+id = "demo:outlet_item"
+display_name = "搬出口"
+icon = "res://images/equipment_belt.png"
+
+[[blocks]]
+id = "demo:assembler"
+display_name = "組立機"
+size = [1, 1]
+rendering_rect = [[0.0,0.0],[1.0,1.0]]
+collision_rect = [[0.0,0.0],[1.0,1.0]]
+sprites = [{ images = ["res://images/equipment_furnace.png"] }]
+automation = { role = "assembler", item = "demo:assembler_item", max_variety = 4, max_stack = 64, rate = 1, input = true, output = true, recipe = "gear" }
+
+[[items]]
+id = "demo:assembler_item"
+display_name = "組立機"
+icon = "res://images/equipment_furnace.png"
+
+[[items]]
+id = "demo:gear"
+display_name = "歯車"
+icon = "res://images/package.webp"
+
+[[items]]
+id = "demo:potion"
+display_name = "回復薬"
+carry_limit = 10
+icon = "res://images/package.webp"
+
+[[recipes]]
+id = "gear"
+required_machine = "demo:assembler"
+craft_score = 30
+ticks = 36
+take = [{item="demo:ingot",amount=2}]
+give = [{item="demo:gear",amount=1}]
+
+[[recipes]]
+id = "medicine"
+craft_score = 8
+ticks = 24
+take = [{item="item_grass",amount=2}]
+give = [{item="demo:potion",amount=1}]
+
+[[recipes]]
+id = "build_miner"
+craft_score = 80
+required_machine = "demo:assembler"
+ticks = 60
+take = [{item="demo:gear",amount=2}]
+give = [{item="demo:miner_item",amount=1}]
+
+[[recipes]]
+id = "build_furnace"
+craft_score = 20
+
+ticks = 60
+take = [{item="item_wood",amount=2}]
+give = [{item="demo:furnace_item",amount=1}]
+
+[[recipes]]
+id = "build_belt"
+craft_score = 20
+
+ticks = 60
+take = [{item="item_grass",amount=2}]
+give = [{item="demo:belt_item",amount=1}]
+
+[[recipes]]
+id = "build_warehouse"
+craft_score = 20
+
+ticks = 60
+take = [{item="item_wood",amount=2}]
+give = [{item="demo:warehouse_item",amount=1}]
+
+[[recipes]]
+id = "build_storage"
+craft_score = 20
+
+ticks = 60
+take = [{item="item_wood",amount=2}]
+give = [{item="demo:storage_item",amount=1}]
+
+[[recipes]]
+id = "build_inlet"
+craft_score = 20
+
+ticks = 60
+take = [{item="item_wood",amount=2}]
+give = [{item="demo:inlet_item",amount=1}]
+
+[[recipes]]
+id = "build_outlet"
+craft_score = 20
+
+ticks = 60
+take = [{item="item_wood",amount=2}]
+give = [{item="demo:outlet_item",amount=1}]
+
+[[recipes]]
+id = "build_assembler"
+craft_score = 20
+
+ticks = 60
+take = [{item="item_wood",amount=2}]
+give = [{item="demo:assembler_item",amount=1}]

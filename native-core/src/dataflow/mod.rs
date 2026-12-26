@@ -370,6 +370,7 @@ impl Dataflow {
     #[inline]
     pub fn insert_inventory(&mut self, inventory: Inventory) -> Result<InventoryId, DataflowError> {
         match inventory.owner {
+            InventoryOwner::Base => {}
             InventoryOwner::Block(id, _) => { self.get_block(id)?; }
             InventoryOwner::Entity(id, _) => { self.get_entity(id)?; }
         }
@@ -378,6 +379,12 @@ impl Dataflow {
     }
 
     #[inline]
+    pub fn base(&self) -> Option<InventoryId> { self.item_storage.base() }
+
+    pub fn resize_base(&mut self, limit: u32) -> Result<(), DataflowError> {
+        Ok(self.item_storage.resize_base(limit)?)
+    }
+
     pub fn get_block_inventory(&self, block_id: BlockId, slot: u16) -> Option<InventoryId> {
         self.item_storage.get_block_inventory(block_id, slot)
     }

@@ -175,8 +175,13 @@ impl PlayerSpawnSystem {
             coord: resource.coord,
             ..Default::default()
         })?;
+        if dataflow.base().is_none() {
+            dataflow.insert_inventory(dataflow::Inventory {
+                owner: dataflow::InventoryOwner::Base, max_variety: 65536, max_stack: 64,
+            })?;
+        }
         if !resource.starting_items.is_empty() {
-            let inventory_id = dataflow.get_entity_inventory(id, 0).expect("player inventory created on spawn");
+            let inventory_id = dataflow.base().unwrap();
             let changes = resource.starting_items.iter().copied()
                 .map(|item| dataflow::ItemChange::Insert { inventory_id, item })
                 .collect::<Vec<_>>();
@@ -258,9 +263,11 @@ mod tests {
         PlayerSpawnSystem::spawn(&mut flow).unwrap();
         let player = PlayerSystem::current(&flow).unwrap();
         let inventory_id = flow.get_entity_inventory(player, 0).unwrap();
-        assert_eq!(flow.get_item_amount(inventory_id, 0).unwrap(), 3);
+        assert_eq!(flow.get_item_amount(flow.base().unwrap(), 0).unwrap(), 3);
+        flow.insert_item(inventory_id, Item { archetype_id: 0, amount: 1 }).unwrap();
         flow.remove_entity(player).unwrap();
         assert!(flow.get_inventory(inventory_id).is_err());
+        assert_eq!(flow.get_item_amount(flow.base().unwrap(), 0).unwrap(), 3);
 
         PlayerSpawnSystem::spawn(&mut flow).unwrap();
         let player = PlayerSystem::current(&flow).unwrap();

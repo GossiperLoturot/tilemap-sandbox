@@ -74,7 +74,7 @@ impl BreakableSystem {
 mod tests {
     use super::*;
     use crate::addon::{
-        PlayerResource, PlayerSettings, PlayerSystem,
+        PlayerResource, PlayerSettings,
         item_entity::{DropSettings, ItemEntityEventHandler, ItemEntityResource},
         particle::{ParticleEventHandler, ParticleResource, ParticleSettings},
     };
@@ -155,6 +155,7 @@ mod tests {
             tiles: AHashMap::new(),
             blocks: [(0, Some(Item { archetype_id: 0, amount: 1 }))].into_iter().collect(),
         }).unwrap();
+        f.insert_inventory(native_core::dataflow::Inventory { owner:native_core::dataflow::InventoryOwner::Base,max_variety:32,max_stack:64 }).unwrap();
         let player = f.insert_entity(Entity::default()).unwrap();
         let coord = core::IVec2::new(-40, 0);
         f.insert_block(Block {
@@ -198,7 +199,7 @@ mod tests {
         assert!(particles.borrow().unwrap().particles.contains_key(&other));
         assert!(drops.borrow().unwrap().drops.is_empty());
         assert_eq!(
-            f.get_item_amount(PlayerSystem::inventory(&f).unwrap(), 0)
+            f.get_item_amount(f.base().unwrap(), 0)
                 .unwrap(),
             1
         );

@@ -8,7 +8,7 @@ use super::{
     AnimalEventHandler, AnimalResource, DiscreteGenerator, Generator, GeneratorResource,
     PlayerEventHandler, PlayerResource, PlayerSettings, PlayerSpawnResource, RandomGenerator,
     WanderSettings,
-    automation::{AutomationEventHandler, AutomationInfo, AutomationResource, Port, ProcessInfo},
+    automation::{AutomationEventHandler, AutomationInfo, AutomationResource, ProcessInfo},
     breakable::{BreakableResource, TileHarvest},
     inventory::{CatalogEntry, InventoryResource},
     item_entity::{DropSettings, ItemEntityEventHandler, ItemEntityResource},
@@ -25,6 +25,10 @@ type Bounds = [[f32; 2]; 2];
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Content {
+    craft_limit: u32,
+    warehouse_capacity: u32,
+    storage_capacity: u32,
+    ticks_per_cell: u32,
     #[serde(default)]
     starting_items: Vec<StackDef>,
     tiles: Vec<TileDef>,
@@ -85,6 +89,8 @@ struct EntityDef {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ItemDef {
+    #[serde(default)]
+    carry_limit: u32,
     id: String,
     display_name: String,
     icon: String,
@@ -134,9 +140,15 @@ struct BlockHarvestDef {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AutomationDef {
+    #[serde(default)]
+    role: String,
+    #[serde(default)]
+    belt: bool,
     item: String,
-    input: Option<Port>,
-    output: Option<Port>,
+    #[serde(default)]
+    input: bool,
+    #[serde(default)]
+    output: bool,
     recipe: Option<String>,
     max_variety: u32,
     max_stack: u32,
@@ -146,6 +158,9 @@ struct AutomationDef {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecipeDef {
+    #[serde(default)]
+    craft_score: u32,
+    required_machine: Option<String>,
     id: String,
     ticks: u32,
     #[serde(default)]
@@ -368,15 +383,25 @@ impl Content {
             .collect::<Result<Vec<_>>>()?;
         let mut starting_kinds = ahash::AHashSet::new();
         require(
-            u32::try_from(starting_items.len()).is_ok_and(|count| count <= player.1.max_variety)
+            u32::try_from(starting_items.len()).is_ok_and(|count| count <= 65536)
                 && starting_items.iter().all(|item| {
-                    item.amount <= player.1.max_stack && starting_kinds.insert(item.archetype_id)
+                    item.amount <= 64 && starting_kinds.insert(item.archetype_id)
                 }),
-            "starting_items: duplicate item or starting items exceed the player's inventory limits",
+            "starting_items: duplicate item or starting items exceed base inventory limits",
         )?;
+        for recipe in &recipes {
+            require(recipe.machine.is_none_or(|m| definitions.contains_key(&m)), "required_machine: expected equipment")?;
+            require(recipe.take.is_empty() || recipe.score>0, "craft_score must be positive")?;
+        }
+        require(self.ticks_per_cell>0 && self.craft_limit>0 && self.warehouse_capacity<=u32::MAX/4, "invalid industry settings")?;
+        let mut automation=AutomationResource::new(catalog, definitions, item_priorities, recipes, self.items.iter().map(|i| i.carry_limit).collect());
+        automation.craft_limit=self.craft_limit;
+        automation.warehouse_capacity=self.warehouse_capacity;
+        automation.storage_capacity=self.storage_capacity;
+        automation.ticks_per_cell=self.ticks_per_cell;
         Ok(Resolved {
             generators,
-            automation: AutomationResource::new(catalog, definitions, item_priorities),
+            automation,
             inventory: InventoryResource(entries),
             harvest,
             player,
@@ -507,6 +532,8 @@ impl RecipeDef {
             ),
         )?;
         Ok(ProcessInfo {
+            score: self.craft_score,
+            machine: self.required_machine.as_deref().map(|m| lookup(ids,m,Kind::Block,&self.id)).transpose()?,
             ticks: self.ticks,
             take,
             give,
@@ -522,6 +549,7 @@ impl AutomationDef {
         owner: &str,
         size: [i32; 2],
     ) -> Result<AutomationInfo> {
+        require(matches!(self.role.as_str(),""|"warehouse"|"inlet"|"outlet"|"storage"|"assembler"),format_args!("{owner}: unknown role"))?;
         let process = self
             .recipe
             .as_deref()
@@ -530,13 +558,15 @@ impl AutomationDef {
             })
             .transpose()?;
         require(
-            self.input.is_none()
+            !self.input
                 || !process
                     .as_ref()
                     .is_some_and(|recipe| recipe.take.is_empty()),
             format_args!("{owner}: an input port requires an input inventory"),
         )?;
         let info = AutomationInfo {
+            role: self.role.clone(),
+            belt: self.belt,
             item_id: lookup(ids, &self.item, Kind::Item, owner)?,
             input: self.input,
             output: self.output,
@@ -782,11 +812,11 @@ mod tests {
         let content = Content::parse(STANDARD).unwrap();
         let resolved = content.resolve().unwrap();
         assert_eq!(resolved.generators.len(), 8);
-        assert_eq!(resolved.automation.catalog.len(), 4);
+        assert_eq!(resolved.automation.catalog.len(), 9);
         assert_eq!(resolved.harvest.tiles.len(), 1);
         assert_eq!(resolved.harvest.blocks.len(), 5);
-        assert_eq!(resolved.inventory.0.len(), 10);
-        assert_eq!(resolved.starting_items.len(), 4);
+        assert_eq!(resolved.inventory.0.len(), 17);
+        assert_eq!(resolved.starting_items.len(), 10);
     }
 
     #[test]
@@ -811,8 +841,8 @@ mod tests {
                 "entity_pig",
             ),
             (
-                "direction = \"west\", offset = 0",
-                "direction = \"west\", offset = 1",
+                "belt = true",
+                "belt = true, role = \"invalid\"",
                 "demo:belt",
             ),
             (
