@@ -89,7 +89,15 @@ pub struct EntityInfo {
 }
 
 #[derive(Default)]
+pub struct InventoryInfo {
+    pub kind: dataflow::ItemKind,
+    pub max_variety: u32,
+    pub max_stack: u32,
+}
+
+#[derive(Default)]
 pub struct ItemInfo {
+    pub kind: dataflow::ItemKind,
     pub display_name: String,
     pub description: String,
 }
@@ -107,6 +115,7 @@ pub struct ContextBuilder {
     tiles: Vec<Box<dyn FnOnce(&Registry) -> TileInfo>>,
     blocks: Vec<Box<dyn FnOnce(&Registry) -> BlockInfo>>,
     entities: Vec<Box<dyn FnOnce(&Registry) -> EntityInfo>>,
+    inventories: Vec<Box<dyn FnOnce(&Registry) -> InventoryInfo>>,
     items: Vec<Box<dyn FnOnce(&Registry) -> ItemInfo>>,
     resources: Vec<Box<dyn FnOnce(&Registry, &mut dataflow::Dataflow)>>,
     registry: Registry,
@@ -135,6 +144,13 @@ impl ContextBuilder {
     {
         self.entities.push(Box::new(desc_fn));
         let id = (self.entities.len() - 1) as u16;
+        self.registry.set(name, id);
+    }
+
+    pub fn add_inventory<F>(&mut self, name: String, desc_fn: F) where F: FnOnce(&Registry) -> InventoryInfo + 'static
+    {
+        self.inventories.push(Box::new(desc_fn));
+        let id = (self.inventories.len() - 1) as u16;
         self.registry.set(name, id);
     }
 
@@ -309,17 +325,32 @@ impl ContextBuilder {
 
         // item storage
 
+        let mut inventories = vec![];
+        for inventory in self.inventories {
+            let inventory_info = inventory(&self.registry);
+
+            inventories.push(dataflow::InventoryInfo {
+                kind: inventory_info.kind,
+                max_variety: inventory_info.max_variety,
+                max_stack: inventory_info.max_stack,
+            });
+        }
+
         let mut items = vec![];
         for item in self.items {
             let item_info = item(&self.registry);
 
             items.push(dataflow::ItemInfo {
+                kind: item_info.kind,
                 display_name: item_info.display_name,
                 description: item_info.description,
             });
         }
 
-        let item_storage_info = dataflow::ItemStorageInfo { items };
+        let item_storage_info = dataflow::ItemStorageInfo {
+            items,
+            inventories,
+        };
 
         // dataflow
         let event_handlers = dataflow::EventHandlers {

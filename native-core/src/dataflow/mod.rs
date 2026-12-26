@@ -100,6 +100,7 @@ impl Dataflow {
 
     pub fn remove_tile(&mut self, tile_id: TileId) -> Result<Tile, DataflowError> {
         let tile = self.tile_field.remove(tile_id)?;
+        self.item_storage.remove_inventories(InventoryOwner::Tile(tile_id))?;
         let handler = self.event_handlers.tiles.get(tile.archetype_id as usize).unwrap().clone();
         handler.on_remove(self, tile_id);
         Ok(tile)
@@ -183,7 +184,7 @@ impl Dataflow {
 
     #[inline]
     pub fn remove_block(&mut self, block_id: BlockId) -> Result<Block, DataflowError> {
-        self.item_storage.remove_owned(item::Owner::Block(block_id))?;
+        self.item_storage.remove_inventories(InventoryOwner::Block(block_id))?;
         let block = self.block_field.remove(block_id)?;
         let handler = self.event_handlers.blocks.get(block.archetype_id as usize).unwrap().clone();
         handler.on_remove(self, block_id);
@@ -280,7 +281,7 @@ impl Dataflow {
 
     #[inline]
     pub fn remove_entity(&mut self, entity_id: EntityId) -> Result<Entity, DataflowError> {
-        self.item_storage.remove_owned(item::Owner::Entity(entity_id))?;
+        self.item_storage.remove_inventories(InventoryOwner::Entity(entity_id))?;
         let entity = self.entity_field.remove(entity_id)?;
         let handler = self.event_handlers.entities.get(entity.archetype_id as usize).unwrap().clone();
         handler.on_remove(self, entity_id);
@@ -355,21 +356,25 @@ impl Dataflow {
     // item
 
     #[inline]
-    pub fn insert_inventory(&mut self, inventory: Inventory) -> Result<InventoryId, DataflowError> {
-        // check
-        match inventory.owner {
-            InventoryOwner::Base => {}
-            InventoryOwner::Block(id, _) => { self.block_field.get(id)?; }
-            InventoryOwner::Entity(id, _) => { self.entity_field.get(id)?; }
+    pub fn insert_inventory(&mut self, owner: InventoryOwner, inventory_archetype_id: u16) -> Result<InventoryId, DataflowError> {
+        match owner {
+            InventoryOwner::Global => {}
+            InventoryOwner::Tile(id) => { self.tile_field.get(id)?; }
+            InventoryOwner::Block(id) => { self.block_field.get(id)?; }
+            InventoryOwner::Entity(id) => { self.entity_field.get(id)?; }
         }
-
-        let inventory_id = self.item_storage.insert_inventory(inventory)?;
+        let inventory_id = self.item_storage.insert_inventory(owner, inventory_archetype_id)?;
         Ok(inventory_id)
     }
 
     #[inline]
-    pub fn get_base_inventory(&self) -> Option<InventoryId> {
-        self.item_storage.get_base_inventory()
+    pub fn get_global_inventory(&self) -> Option<InventoryId> {
+        self.item_storage.get_global_inventory()
+    }
+
+    #[inline]
+    pub fn get_tile_inventory(&self, tile_id: TileId, slot: u16) -> Option<InventoryId> {
+        self.item_storage.get_tile_inventory(tile_id, slot)
     }
 
     pub fn get_block_inventory(&self, block_id: BlockId, slot: u16) -> Option<InventoryId> {
@@ -383,55 +388,48 @@ impl Dataflow {
 
     #[inline]
     pub fn get_inventory(&self, inventory_id: InventoryId) -> Result<&Inventory, DataflowError> {
-        let inventory = self.item_storage.get_inventory(inventory_id)?;
-        Ok(inventory)
+        Ok(self.item_storage.get_inventory(inventory_id)?)
     }
 
     #[inline]
-    pub fn get_item_page(&self, inventory_id: InventoryId) -> Result<&ItemPage, DataflowError> {
-        let page = self.item_storage.get_page(inventory_id)?;
-        Ok(page)
+    pub fn get_inventory_archetype(&self, inventory_archetype_id: u16) -> Result<&InventoryArchetype, DataflowError> {
+        Ok(self.item_storage.get_inventory_archetype(inventory_archetype_id)?)
     }
 
     #[inline]
-    pub fn get_item_archetype(&self, archetype_id: u16) -> Result<&ItemArchetype, DataflowError> {
-        let archetype = self.item_storage.get_archetype(archetype_id)?;
-        Ok(archetype)
-    }
-
-    #[inline]
-    pub fn get_item_amount(&self, inventory_id: InventoryId, archetype_id: u16) -> Result<u32, DataflowError> {
-        let amount = self.item_storage.get_amount(inventory_id, archetype_id)?;
+    pub fn get_item_amount(&self, inventory_id: InventoryId, item_archetype_id: u16) -> Result<u32, DataflowError> {
+        let amount = self.item_storage.get_amount(inventory_id, item_archetype_id)?;
         Ok(amount)
     }
 
     #[inline]
-    pub fn get_item_capacity(&self, inventory_id: InventoryId, archetype_id: u16) -> Result<u32, DataflowError> {
-        let capacity = self.item_storage.get_capacity(inventory_id, archetype_id)?;
+    pub fn get_item_capacity(&self, inventory_id: InventoryId, item_archetype_id: u16) -> Result<u32, DataflowError> {
+        let capacity = self.item_storage.get_capacity(inventory_id, item_archetype_id)?;
         Ok(capacity)
     }
 
     #[inline]
-    pub fn insert_item(&mut self, inventory_id: InventoryId, item: Item) -> Result<(), DataflowError> {
+    pub fn insert_item(&mut self, inventory_id: InventoryId, item: ItemStack) -> Result<(), DataflowError> {
         self.item_storage.insert(inventory_id, item)?;
         Ok(())
     }
 
     #[inline]
-    pub fn remove_item(&mut self, inventory_id: InventoryId, item: Item) -> Result<(), DataflowError> {
+    pub fn remove_item(&mut self, inventory_id: InventoryId, item: ItemStack) -> Result<(), DataflowError> {
         self.item_storage.remove(inventory_id, item)?;
         Ok(())
     }
 
     #[inline]
-    pub fn transfer_item(&mut self, source: InventoryId, destination: InventoryId, item: Item) -> Result<(), DataflowError> {
+    pub fn transfer_item(&mut self, source: InventoryId, destination: InventoryId, item: ItemStack) -> Result<(), DataflowError> {
         self.item_storage.transfer(source, destination, item)?;
         Ok(())
     }
 
-    pub fn apply_item_changes(&mut self, changes: &[ItemChange]) -> Result<(), DataflowError> {
-        self.item_storage.apply_changes(changes)?;
-        Ok(())
+    #[inline]
+    pub fn get_item_archetype(&self, item_archetype_id: u16) -> Result<&ItemArchetype, DataflowError> {
+        let item_archetype = self.item_storage.get_item_archetype(item_archetype_id)?;
+        Ok(item_archetype)
     }
 
     // resources
