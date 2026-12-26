@@ -98,7 +98,7 @@ impl BlockField {
     pub fn new(info: BlockFieldInfo) -> Self {
         let mut archetypes = vec![];
 
-        assert!(info.blocks.len() <= u16::MAX as usize, "capacity overflow");
+        assert!(info.blocks.len() <= u16::MAX as usize + 1, "capacity overflow");
         for block in info.blocks {
             if block.size.x <= 0 || block.size.y <= 0 {
                 panic!("size must be positive");
@@ -116,7 +116,6 @@ impl BlockField {
                 panic!("hint size must be non-negative");
             }
 
-            bounds = bounds.maximum(broad_rect);
             archetypes.push(BlockArchetype {
                 display_name: block.display_name,
                 size: block.size,

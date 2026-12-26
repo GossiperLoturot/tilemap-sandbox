@@ -90,7 +90,7 @@ impl TileField {
     pub fn new(info: TileFieldInfo) -> Self {
         let mut archetypes = vec![];
 
-        assert!(info.tiles.len() <= u16::MAX as usize, "capacity overflow");
+        assert!(info.tiles.len() <= u16::MAX as usize + 1, "capacity overflow");
         for tile in info.tiles {
             archetypes.push(TileArchetype {
                 display_name: tile.display_name,

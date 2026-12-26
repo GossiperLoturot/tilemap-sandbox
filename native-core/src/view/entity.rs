@@ -81,8 +81,8 @@ pub struct EntityField {
 
 impl EntityField {
     const PAGE_CAPACITY: usize = 512;
-    const ATLAS_WIDTH: usize = 1024;
-    const ATLAS_PADDING: usize = 1;
+    const ATLAS_WIDTH: u32 = 1024;
+    const ATLAS_PADDING: u32 = 1;
     const COORD_BUFFER_WIDTH: usize = 1024;
     const BUFFER_LEN: usize = 1024;
 
@@ -157,8 +157,8 @@ impl EntityField {
             let image = &texture.mip_maps[0];
 
             let image = godot::classes::Image::create_from_data(
-                super::ATLAS_WIDTH as i32,
-                super::ATLAS_WIDTH as i32,
+                Self::ATLAS_WIDTH as i32,
+                Self::ATLAS_WIDTH as i32,
                 false,
                 godot::classes::image::Format::RGBA8,
                 &godot::builtin::PackedByteArray::from(image.to_vec()),

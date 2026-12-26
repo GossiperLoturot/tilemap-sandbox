@@ -157,41 +157,49 @@ impl ItemStorage {
 
     // inventory
 
-    pub fn insert_inventory(&mut self, owner: InventoryOwner, inventory_archetype_id: u16) -> Result<InventoryId, ItemError> {
-        let slot = self.owner_index.get(&owner).map_or(0, Vec::len);
-        if slot > u16::MAX as usize {
+    /// Register all slots for an owner at once, in the supplied order.
+    pub fn insert_inventories(&mut self, owner: InventoryOwner, inventory_archetype_ids: &[u16]) -> Result<&[InventoryId], ItemError> {
+        if self.owner_index.contains_key(&owner) {
             return Err(ItemError::InventoryConflict);
         }
 
-        let _ = self.inventory_archetypes.get(inventory_archetype_id as usize).ok_or(ItemError::InventoryInvalidId)?;
-
-        assert!(self.inventories.len() <= u32::MAX as usize, "capacity overflow");
-        let address = self.inventories.len() as u32;
-        let id = self.id_index.insert(address) as InventoryId;
-        self.inventories.push(Inventory {
-            owner,
-            archetype_id: inventory_archetype_id,
-            version: 0,
-            stacks: Vec::new(),
-        });
-        self.inventory_ids.push(id);
-        self.owner_index.entry(owner).or_default().push(id);
-        Ok(id)
-    }
-
-    pub fn remove_inventory(&mut self, id: InventoryId) -> Result<(), ItemError> {
-        let address = self.id_index.try_remove(id as usize).ok_or(ItemError::InventoryNotFound)?;
-        let inventory = self.inventories.swap_remove(address as usize);
-        let _ = self.inventory_ids.swap_remove(address as usize);
-
-        if let Some(id) = self.inventory_ids.get(address as usize) {
-            *self.id_index.get_mut(*id as usize).unwrap() = address;
+        if inventory_archetype_ids.is_empty() {
+            return Ok(&[]);
         }
 
-        if let Some(slots) = self.owner_index.get_mut(&inventory.owner) {
-            slots.retain(|&slot_id| slot_id != id);
-            if slots.is_empty() {
-                self.owner_index.remove(&inventory.owner);
+        assert!(inventory_archetype_ids.len() <= u16::MAX as usize + 1, "capacity overflow");
+        for archetype_id in inventory_archetype_ids {
+            self.inventory_archetypes.get(*archetype_id as usize).ok_or(ItemError::InventoryInvalidId)?;
+        }
+
+        let slots = self.owner_index.entry(owner).or_default();
+        for archetype_id in inventory_archetype_ids {
+            assert!(self.inventories.len() <= u32::MAX as usize, "capacity overflow");
+            let address = self.inventories.len() as u32;
+            let id = self.id_index.insert(address) as InventoryId;
+
+            self.inventories.push(Inventory {
+                owner,
+                archetype_id: *archetype_id,
+                version: Default::default(),
+                stacks: Default::default(),
+            });
+            self.inventory_ids.push(id);
+            slots.push(id);
+        }
+        Ok(slots)
+    }
+
+    pub fn remove_inventories(&mut self, owner: InventoryOwner) -> Result<(), ItemError> {
+        if let Some(slots) = self.owner_index.remove(&owner) {
+            for id in slots {
+                let address = self.id_index.try_remove(id as usize).ok_or(ItemError::InventoryNotFound)?;
+                let _ = self.inventories.swap_remove(address as usize);
+                let _ = self.inventory_ids.swap_remove(address as usize);
+
+                if let Some(&id) = self.inventory_ids.get(address as usize) {
+                    *self.id_index.get_mut(id as usize).unwrap() = address;
+                }
             }
         }
         Ok(())
@@ -205,8 +213,8 @@ impl ItemStorage {
     }
 
     #[inline]
-    pub fn get_global_inventory(&self) -> Option<InventoryId> {
-        self.owner_index.get(&InventoryOwner::Global)?.first().copied()
+    pub fn get_global_inventory(&self, slot: u16) -> Option<InventoryId> {
+        self.owner_index.get(&InventoryOwner::Global)?.get(slot as usize).copied()
     }
 
     #[inline]
@@ -222,15 +230,6 @@ impl ItemStorage {
     #[inline]
     pub fn get_entity_inventory(&self, entity: EntityId, slot: u16) -> Option<InventoryId> {
         self.owner_index.get(&InventoryOwner::Entity(entity))?.get(slot as usize).copied()
-    }
-
-    pub fn remove_inventories(&mut self, owner: InventoryOwner) -> Result<(), ItemError> {
-        if let Some(slots) = self.owner_index.remove(&owner) {
-            for id in slots {
-                self.remove_inventory(id)?;
-            }
-        };
-        Ok(())
     }
 
     // item
@@ -369,8 +368,8 @@ mod tests {
                 InventoryInfo { kind: ItemKind::Solid, max_variety: 1, max_stack: 1 },
             ],
         });
-        let a = storage.insert_inventory(InventoryOwner::Entity(1), 0).unwrap();
-        let b = storage.insert_inventory(InventoryOwner::Block(1), 1).unwrap();
+        let a = storage.insert_inventories(InventoryOwner::Entity(1), &[0]).unwrap()[0];
+        let b = storage.insert_inventories(InventoryOwner::Block(1), &[1]).unwrap()[0];
         (storage, a, b)
     }
 
@@ -384,10 +383,11 @@ mod tests {
             kind, max_variety: 3, max_stack: 1000,
         }).collect();
         let mut storage = ItemStorage::new(ItemStorageInfo { items, inventories });
+        storage.insert_inventories(InventoryOwner::Entity(1), &[0, 1, 2]).unwrap();
+        storage.insert_inventories(InventoryOwner::Block(1), &[0, 1, 2]).unwrap();
         for (id, amount) in [(0, 2), (1, 500), (2, 1000)] {
-
-            let source = storage.insert_inventory(InventoryOwner::Entity(1), id).unwrap();
-            let destination = storage.insert_inventory(InventoryOwner::Block(1), id).unwrap();
+            let source = storage.get_entity_inventory(1, id).unwrap();
+            let destination = storage.get_block_inventory(1, id).unwrap();
             assert_eq!(storage.get_item_archetype(id).unwrap().kind, kinds[id as usize]);
             storage.insert(source, item(id, amount)).unwrap();
             assert_eq!(storage.get_capacity(source, id).unwrap(), 1000 - amount);
@@ -412,7 +412,7 @@ mod tests {
     #[test]
     fn full_stack_never_spills_into_an_unused_slot() {
         let (mut storage, unlimited, source) = setup();
-        let destination = storage.insert_inventory(InventoryOwner::Global, 2).unwrap();
+        let destination = storage.insert_inventories(InventoryOwner::Global, &[2]).unwrap()[0];
         storage.insert(source, item(0, 2)).unwrap();
         storage.insert(destination, item(0, 4)).unwrap();
         assert_eq!(storage.insert(destination, item(0, 2)), Err(ItemError::ItemConflict));
@@ -441,8 +441,8 @@ mod tests {
             ],
         });
         let owner = InventoryOwner::Block(7);
-        let source = storage.insert_inventory(owner, 0).unwrap();
-        let tank = storage.insert_inventory(owner, 1).unwrap();
+        let ids = storage.insert_inventories(owner, &[0, 1]).unwrap();
+        let (source, tank) = (ids[0], ids[1]);
         assert_eq!(storage.get_block_inventory(7, 0), Some(source));
         assert_eq!(storage.get_block_inventory(7, 1), Some(tank));
         storage.insert(source, item(0, 1)).unwrap();
@@ -458,27 +458,38 @@ mod tests {
     }
 
     #[test]
-    fn removing_one_inventory_preserves_the_remaining_slots() {
-        let (mut storage, _, first) = setup();
-        let owner = InventoryOwner::Block(1);
-        let second = storage.insert_inventory(owner, 1).unwrap();
-        storage.insert(second, item(0, 3)).unwrap();
+    fn global_slots_are_registered_and_removed_together() {
+        let (mut storage, entity, block) = setup();
+        let owner = InventoryOwner::Global;
+        assert!(storage.insert_inventories(owner, &[]).unwrap().is_empty());
+        assert_eq!(storage.insert_inventories(owner, &[1, u16::MAX]), Err(ItemError::InventoryInvalidId));
+        assert_eq!(storage.get_global_inventory(0), None);
+        let ids = storage.insert_inventories(owner, &[0, 1, 2]).unwrap();
+        let (first, second, third) = (ids[0], ids[1], ids[2]);
+        assert_eq!(storage.insert_inventories(owner, &[1]), Err(ItemError::InventoryConflict));
+        assert_eq!(storage.insert_inventories(owner, &[]), Err(ItemError::InventoryConflict));
+        assert_eq!(storage.get_global_inventory(0), Some(first));
+        assert_eq!(storage.get_global_inventory(1), Some(second));
+        assert_eq!(storage.get_global_inventory(2), Some(third));
+        assert_eq!(storage.get_inventory(second).unwrap().archetype_id, 1);
+        assert_eq!(storage.get_inventory(third).unwrap().archetype_id, 2);
+        assert_eq!(storage.get_global_inventory(3), None);
 
-        storage.remove_inventory(first).unwrap();
-        assert_eq!(storage.get_block_inventory(1, 0), Some(second));
-        assert_eq!(storage.get_block_inventory(1, 1), None);
-        assert_eq!(storage.get_amount(second, 0).unwrap(), 3);
-        assert_eq!(storage.remove_inventory(first), Err(ItemError::InventoryNotFound));
-        storage.remove_inventory(second).unwrap();
-        assert!(!storage.owner_index.contains_key(&owner));
+        storage.remove_inventories(owner).unwrap();
+        assert_eq!(storage.get_global_inventory(0), None);
+        for id in [first, second, third] {
+            assert!(storage.get_inventory(id).is_err());
+        }
+        assert_eq!(storage.get_entity_inventory(1, 0), Some(entity));
+        assert_eq!(storage.get_block_inventory(1, 0), Some(block));
     }
 
     #[test]
     fn global_and_tile_inventories_are_independent() {
         let (mut storage, _, block) = setup();
         let config = InventoryArchetype { max_variety: 1, kind: ItemKind::Solid, max_stack: 5 };
-        let tile = storage.insert_inventory(InventoryOwner::Tile(1), 1).unwrap();
-        let global = storage.insert_inventory(InventoryOwner::Global, 1).unwrap();
+        let tile = storage.insert_inventories(InventoryOwner::Tile(1), &[1]).unwrap()[0];
+        let global = storage.insert_inventories(InventoryOwner::Global, &[1]).unwrap()[0];
         assert_eq!(storage.get_tile_inventory(1, 0), Some(tile));
         let inventory_archetype_id = storage.get_inventory(global).unwrap().archetype_id;
         assert_eq!(storage.get_inventory(tile).unwrap().archetype_id, inventory_archetype_id);
@@ -490,7 +501,7 @@ mod tests {
         storage.remove_inventories(InventoryOwner::Tile(1)).unwrap();
         assert_eq!(storage.get_tile_inventory(1, 0), None);
         assert_eq!(storage.get_block_inventory(1, 0), Some(block));
-        assert_eq!(storage.get_global_inventory(), Some(global));
+        assert_eq!(storage.get_global_inventory(0), Some(global));
         assert_eq!(storage.get_capacity(global, 0).unwrap(), 3);
     }
 
@@ -533,7 +544,7 @@ mod tests {
         s.remove(b, item(0, 4)).unwrap();
         assert_eq!(s.get_capacity(b, 1), Ok(5));
         s.remove_inventories(InventoryOwner::Block(1)).unwrap();
-        let reused = s.insert_inventory(InventoryOwner::Block(1), 3).unwrap();
+        let reused = s.insert_inventories(InventoryOwner::Block(1), &[3]).unwrap()[0];
         assert_eq!(reused, b);
         s.transfer(a, reused, item(0, 1)).unwrap();
         assert_eq!(s.get_amount(reused, 0), Ok(1));
@@ -582,14 +593,15 @@ mod tests {
     fn inventory_ownership() {
         let limits = InventoryInfo { max_variety: 1, kind: ItemKind::Solid, max_stack: 8 };
         let mut storage = ItemStorage::new(ItemStorageInfo { items: vec![], inventories: vec![limits] });
-        assert_eq!(storage.insert_inventory(InventoryOwner::Block(1), 1), Err(ItemError::InventoryInvalidId));
+        assert_eq!(storage.insert_inventories(InventoryOwner::Block(1), &[1]), Err(ItemError::InventoryInvalidId));
         assert_eq!(storage.get_block_inventory(1, 0), None);
-        let a = storage.insert_inventory(InventoryOwner::Block(1), 0).unwrap();
-        let b = storage.insert_inventory(InventoryOwner::Entity(1), 0).unwrap();
-        assert_eq!(storage.inventories.len(), 2);
+        let ids = storage.insert_inventories(InventoryOwner::Block(1), &[0, 0]).unwrap();
+        let (a, extra) = (ids[0], ids[1]);
+        let b = storage.insert_inventories(InventoryOwner::Entity(1), &[0]).unwrap()[0];
+        assert_eq!(storage.insert_inventories(InventoryOwner::Block(1), &[0]), Err(ItemError::InventoryConflict));
+        assert_eq!(storage.inventories.len(), 3);
         assert_eq!(storage.get_block_inventory(1, 0), Some(a));
         assert_eq!(storage.get_entity_inventory(1, 0), Some(b));
-        let extra = storage.insert_inventory(InventoryOwner::Block(1), 0).unwrap();
         assert_eq!(storage.get_block_inventory(1, 1), Some(extra));
         assert_eq!(storage.get_block_inventory(1, 2), None);
         storage.remove_inventories(InventoryOwner::Entity(99)).unwrap();
@@ -602,7 +614,7 @@ mod tests {
         assert_eq!(storage.get_inventory(b).unwrap().owner, InventoryOwner::Entity(1));
         storage.remove_inventories(InventoryOwner::Entity(1)).unwrap();
         assert_eq!(storage.get_entity_inventory(1, 0), None);
-        let reused = storage.insert_inventory(InventoryOwner::Entity(1), 0).unwrap();
+        let reused = storage.insert_inventories(InventoryOwner::Entity(1), &[0]).unwrap()[0];
         assert_eq!(reused, b);
         assert_eq!(storage.inventory_ids, [reused]);
         assert_eq!(storage.get_entity_inventory(1, 0), Some(reused));

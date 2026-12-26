@@ -128,36 +128,41 @@ impl ContextBuilder {
 
     pub fn add_tile<F>(&mut self, name: String, desc_fn: F) where F: FnOnce(&Registry) -> TileInfo + 'static
     {
+        assert!(self.tiles.len() <= u16::MAX as usize, "capacity overflow");
+        let id = self.tiles.len() as u16;
         self.tiles.push(Box::new(desc_fn));
-        let id = (self.tiles.len() - 1) as u16;
         self.registry.set(name, id);
     }
 
     pub fn add_block<F>(&mut self, name: String, desc_fn: F) where F: FnOnce(&Registry) -> BlockInfo + 'static
     {
+        assert!(self.blocks.len() <= u16::MAX as usize, "capacity overflow");
+        let id = self.blocks.len() as u16;
         self.blocks.push(Box::new(desc_fn));
-        let id = (self.blocks.len() - 1) as u16;
         self.registry.set(name, id);
     }
 
     pub fn add_entity<F>(&mut self, name: String, desc_fn: F) where F: FnOnce(&Registry) -> EntityInfo + 'static
     {
+        assert!(self.entities.len() <= u16::MAX as usize, "capacity overflow");
+        let id = self.entities.len() as u16;
         self.entities.push(Box::new(desc_fn));
-        let id = (self.entities.len() - 1) as u16;
         self.registry.set(name, id);
     }
 
     pub fn add_inventory<F>(&mut self, name: String, desc_fn: F) where F: FnOnce(&Registry) -> InventoryInfo + 'static
     {
+        assert!(self.inventories.len() <= u16::MAX as usize, "capacity overflow");
+        let id = self.inventories.len() as u16;
         self.inventories.push(Box::new(desc_fn));
-        let id = (self.inventories.len() - 1) as u16;
         self.registry.set(name, id);
     }
 
     pub fn add_item<F>(&mut self, name: String, desc_fn: F) where F: FnOnce(&Registry) -> ItemInfo + 'static
     {
+        assert!(self.items.len() <= u16::MAX as usize, "capacity overflow");
+        let id = self.items.len() as u16;
         self.items.push(Box::new(desc_fn));
-        let id = (self.items.len() - 1) as u16;
         self.registry.set(name, id);
     }
 

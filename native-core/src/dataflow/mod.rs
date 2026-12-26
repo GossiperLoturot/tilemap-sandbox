@@ -356,20 +356,24 @@ impl Dataflow {
     // item
 
     #[inline]
-    pub fn insert_inventory(&mut self, owner: InventoryOwner, inventory_archetype_id: u16) -> Result<InventoryId, DataflowError> {
+    pub fn insert_inventories(&mut self, owner: InventoryOwner, inventory_archetype_ids: &[u16]) -> Result<&[InventoryId], DataflowError> {
         match owner {
             InventoryOwner::Global => {}
             InventoryOwner::Tile(id) => { self.tile_field.get(id)?; }
             InventoryOwner::Block(id) => { self.block_field.get(id)?; }
             InventoryOwner::Entity(id) => { self.entity_field.get(id)?; }
         }
-        let inventory_id = self.item_storage.insert_inventory(owner, inventory_archetype_id)?;
-        Ok(inventory_id)
+        Ok(self.item_storage.insert_inventories(owner, inventory_archetype_ids)?)
     }
 
     #[inline]
-    pub fn get_global_inventory(&self) -> Option<InventoryId> {
-        self.item_storage.get_global_inventory()
+    pub fn remove_inventories(&mut self, owner: InventoryOwner) -> Result<(), DataflowError> {
+        Ok(self.item_storage.remove_inventories(owner)?)
+    }
+
+    #[inline]
+    pub fn get_global_inventory(&self, slot: u16) -> Option<InventoryId> {
+        self.item_storage.get_global_inventory(slot)
     }
 
     #[inline]

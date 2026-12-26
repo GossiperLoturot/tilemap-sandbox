@@ -90,7 +90,7 @@ impl EntityField {
     pub fn new(info: EntityFieldInfo) -> Self {
         let mut archetypes = vec![];
 
-        assert!(info.entities.len() <= u16::MAX as usize, "capacity overflow");
+        assert!(info.entities.len() <= u16::MAX as usize + 1, "capacity overflow");
         for entity in info.entities {
             let mut broad_rect = IRect2::new(IVec2::MAX, IVec2::MIN);
 
