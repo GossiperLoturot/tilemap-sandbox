@@ -90,6 +90,7 @@ pub struct BlockField {
 
     coord_index: ahash::AHashMap<u64, u32>,
     spatial_index: SpatialIndex,
+    broad_tree: BroadTree,
 }
 
 impl BlockField {
@@ -115,6 +116,7 @@ impl BlockField {
             if block.hint_rect.size().x < 0.0 || block.hint_rect.size().y < 0.0 {
                 panic!("hint size must be non-negative");
             }
+            broad_rect = broad_rect.maximum(block.hint_rect.trunc_over().as_irect2());
 
             archetypes.push(BlockArchetype {
                 display_name: block.display_name,
@@ -132,6 +134,7 @@ impl BlockField {
             coord_index: Default::default(),
             id_index: Default::default(),
             spatial_index: Default::default(),
+            broad_tree: Default::default(),
         }
     }
 
@@ -171,8 +174,8 @@ impl BlockField {
         let id = self.id_index.insert(address) as u64;
 
         // register spatial index
-        let rect = archetype.rect(block.coord);
-        self.spatial_index.insert(rect, id);
+        self.spatial_index.insert(archetype.rect(block.coord), id);
+        self.broad_tree.insert(archetype.broad_rect(block.coord), id);
 
         page.blocks.push(block);
         page.ids.push(id);
@@ -194,8 +197,8 @@ impl BlockField {
 
         // unregister spatial index
         let archetype = self.archetypes.get(block.archetype_id as usize).unwrap();
-        let rect = archetype.rect(block.coord);
-        self.spatial_index.remove(rect);
+        self.spatial_index.remove(archetype.rect(block.coord));
+        self.broad_tree.remove(archetype.broad_rect(block.coord), id);
 
         page.version += 1;
         Ok(block)
@@ -240,10 +243,9 @@ impl BlockField {
         }
 
         // update spatial index
-        let rect = archetype.rect(block.coord);
-        let new_rect = archetype.rect(new_coord);
-        self.spatial_index.remove(rect);
-        self.spatial_index.insert(new_rect, id);
+        self.spatial_index.remove(archetype.rect(block.coord));
+        self.spatial_index.insert(archetype.rect(new_coord), id);
+        self.broad_tree.update(archetype.broad_rect(block.coord), archetype.broad_rect(new_coord), id);
 
         // move owner
         let page_coord = Self::find_page_coord_ivec2(block.coord);
@@ -337,7 +339,11 @@ impl BlockField {
 
     #[inline]
     pub fn find_with_collision_rect(&self, rect: Rect2) -> impl Iterator<Item = &BlockId> {
-        std::iter::empty()
+        self.broad_tree.find_rect(rect.floor().as_irect2()).filter_map(move |id| {
+            let block = self.get(*id).ok()?;
+            let archetype = &self.archetypes.get(block.archetype_id as usize).unwrap();
+            archetype.collision_rect(block.coord)?.intersects(&rect).then_some(id)
+        })
     }
 
     // hint features
@@ -349,7 +355,11 @@ impl BlockField {
 
     #[inline]
     pub fn find_with_hint_rect(&self, rect: Rect2) -> impl Iterator<Item = &BlockId> {
-        std::iter::empty()
+        self.broad_tree.find_rect(rect.floor().as_irect2()).filter_map(move |id| {
+            let block = self.get(*id).ok()?;
+            let archetype = &self.archetypes.get(block.archetype_id as usize).unwrap();
+            archetype.hint_rect(block.coord).intersects(&rect).then_some(id)
+        })
     }
 }
 
@@ -597,6 +607,28 @@ mod tests {
         assert_eq!(query, None);
         let query = field.find_with_point(IVec2::new(-1, 1000)).map(|id| *id);
         assert_eq!(query, Some(id));
+    }
+
+    #[test]
+    fn distant_hint_without_collision() {
+        let mut field = BlockField::new(BlockFieldInfo {
+            blocks: vec![BlockInfo {
+                display_name: String::new(),
+                description: String::new(),
+                size: IVec2::ONE,
+                collision_rect: None,
+                hint_rect: Rect2::new(Vec2::splat(-40.0), Vec2::splat(-39.0)),
+                y_sorting: false,
+            }],
+        });
+        let id = field.insert(Block { coord: IVec2::splat(32), ..Default::default() }).unwrap();
+        let point = Vec2::splat(-8.0);
+        assert!(field.find_with_hint_point(point).copied().eq([id]));
+        assert!(field.find_with_collision_point(point).next().is_none());
+        assert!(field.find_with_point(point.as_ivec2()).is_none());
+        field.r#move(id, IVec2::splat(40)).unwrap();
+        assert!(field.find_with_hint_point(point).next().is_none());
+        assert!(field.find_with_hint_point(Vec2::ZERO).copied().eq([id]));
     }
 
     #[test]

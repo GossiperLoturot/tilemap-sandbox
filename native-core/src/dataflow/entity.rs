@@ -82,6 +82,7 @@ pub struct EntityField {
     pages: Vec<EntityPage>,
 
     coord_index: ahash::AHashMap<u64, u32>,
+    broad_tree: BroadTree,
 }
 
 impl EntityField {
@@ -119,6 +120,7 @@ impl EntityField {
             archetypes,
             pages: Default::default(),
             coord_index: Default::default(),
+            broad_tree: Default::default(),
             id_index: Default::default(),
         }
     }
@@ -147,7 +149,7 @@ impl EntityField {
         let page_id = self.alloc_page(entity.coord);
 
         // check by spatial features
-        let _ = self.archetypes.get(entity.archetype_id as usize).ok_or(EntityError::InvalidId)?;
+        let archetype = self.archetypes.get(entity.archetype_id as usize).ok_or(EntityError::InvalidId)?;
 
         let page = self.pages.get_mut(page_id as usize).unwrap();
         assert!(page.entities.len() <= u32::MAX as usize, "capacity overflow");
@@ -155,6 +157,7 @@ impl EntityField {
         let address = encode_address(page_id, local_id);
         let id = self.id_index.insert(address) as u64;
 
+        self.broad_tree.insert(archetype.broad_rect(entity.coord), id);
         page.entities.push(entity);
         page.ids.push(id);
         page.version += 1;
@@ -173,6 +176,8 @@ impl EntityField {
             *self.id_index.get_mut(*id as usize).unwrap() = address;
         }
 
+        let archetype = &self.archetypes.get(entity.archetype_id as usize).unwrap();
+        self.broad_tree.remove(archetype.broad_rect(entity.coord), id);
         page.version += 1;
         Ok(entity)
     }
@@ -213,8 +218,8 @@ impl EntityField {
             return Ok(id);
         }
 
-        // check by spatial features
-        let _ = self.get_archetype(entity.archetype_id)?;
+        let archetype = &self.archetypes.get(entity.archetype_id as usize).unwrap();
+        self.broad_tree.update(archetype.broad_rect(entity.coord), archetype.broad_rect(new_coord), id);
 
         // move owner
         let page_coord = Self::find_page_coord(entity.coord);
@@ -291,7 +296,11 @@ impl EntityField {
 
     #[inline]
     pub fn find_with_collision_rect(&self, rect: Rect2) -> impl Iterator<Item = &EntityId> {
-        std::iter::empty()
+        self.broad_tree.find_rect(rect.floor().as_irect2()).filter_map(move |id| {
+            let entity = self.get(*id).ok()?;
+            let archetype = &self.archetypes.get(entity.archetype_id as usize).unwrap();
+            archetype.collision_rect(entity.coord)?.intersects(&rect).then_some(id)
+        })
     }
 
     // hint features
@@ -303,7 +312,11 @@ impl EntityField {
 
     #[inline]
     pub fn find_with_hint_rect(&self, rect: Rect2) -> impl Iterator<Item = &EntityId> {
-        std::iter::empty()
+        self.broad_tree.find_rect(rect.floor().as_irect2()).filter_map(move |id| {
+            let entity = self.get(*id).ok()?;
+            let archetype = &self.archetypes.get(entity.archetype_id as usize).unwrap();
+            archetype.hint_rect(entity.coord).intersects(&rect).then_some(id)
+        })
     }
 }
 
@@ -497,6 +510,21 @@ mod tests {
         let entity = field.get(id).unwrap();
         assert_eq!(entity.archetype_id, 1);
         assert_eq!(entity.coord, Vec2::new(-1.0, 1000.0));
+    }
+
+    #[test]
+    fn overlapping_entities_move_and_remove_independently() {
+        let mut field = make_entity_field();
+        let a = field.insert(Entity::default()).unwrap();
+        let b = field.insert(Entity::default()).unwrap();
+        assert_eq!(field.find_with_collision_point(Vec2::ZERO).count(), 2);
+        field.r#move(a, Vec2::splat(0.5)).unwrap();
+        assert!(field.find_with_hint_point(Vec2::ZERO).copied().eq([b]));
+        field.remove(a).unwrap();
+        assert!(field.find_with_collision_point(Vec2::ONE).copied().eq([b]));
+        field.r#move(b, Vec2::splat(-128.5)).unwrap();
+        assert!(field.find_with_hint_point(Vec2::ONE).next().is_none());
+        assert!(field.find_with_hint_point(Vec2::splat(-128.0)).copied().eq([b]));
     }
 
     #[test]
