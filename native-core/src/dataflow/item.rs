@@ -1,10 +1,9 @@
-use super::{BlockId, EntityId};
-
 pub type InventoryId = u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InventoryOwner {
-    Base,
+    Global,
+    Tile(TileId, u16),
     Block(BlockId, u16),
     Entity(EntityId, u16),
 }
@@ -97,13 +96,6 @@ impl ItemPage {
         }
         Ok(())
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Owner {
-    Base,
-    Block(BlockId),
-    Entity(EntityId),
 }
 
 #[derive(Debug)]
