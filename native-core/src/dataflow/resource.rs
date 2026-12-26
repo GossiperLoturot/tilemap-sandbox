@@ -37,12 +37,15 @@ impl ResourceStorage {
 
     pub fn remove<T>(&mut self) -> Result<T, ResourceError> where T: Resource + 'static {
         let typ = std::any::TypeId::of::<T>();
-        let wrap = self.resources.remove(&typ).ok_or(ResourceError::NotFound)?;
+        let std::collections::hash_map::Entry::Occupied(entry) = self.resources.entry(typ) else {
+            return Err(ResourceError::NotFound);
+        };
+        if std::rc::Rc::strong_count(entry.get()) != 1 {
+            return Err(ResourceError::Busy);
+        }
 
-        let typed = wrap.downcast::<std::cell::RefCell<T>>().unwrap();
-        let value = std::rc::Rc::into_inner(typed).ok_or(ResourceError::Busy)?;
-        let value = std::cell::RefCell::into_inner(value);
-        Ok(value)
+        let typed = entry.remove().downcast::<std::cell::RefCell<T>>().unwrap();
+        Ok(std::rc::Rc::into_inner(typed).unwrap().into_inner())
     }
 
     pub fn find<T>(&self) -> Result<ResourceCell<T>, ResourceError> where T: Resource + 'static {
@@ -75,3 +78,25 @@ impl std::fmt::Display for ResourceError {
 }
 
 impl std::error::Error for ResourceError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_removal_keeps_the_original_resource() {
+        #[derive(Debug, PartialEq)]
+        struct Counter(u32);
+        impl Resource for Counter {}
+
+        let mut storage = ResourceStorage::new();
+        storage.insert(Counter(1)).unwrap();
+        let handle = storage.find::<Counter>().unwrap();
+        assert_eq!(storage.remove::<Counter>(), Err(ResourceError::Busy));
+        handle.borrow_mut().unwrap().0 += 1;
+        assert_eq!(storage.find::<Counter>().unwrap().borrow().unwrap().0, 2);
+        drop(handle);
+        assert_eq!(storage.remove::<Counter>(), Ok(Counter(2)));
+        assert_eq!(storage.remove::<Counter>(), Err(ResourceError::NotFound));
+    }
+}

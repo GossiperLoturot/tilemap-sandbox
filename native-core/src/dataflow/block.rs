@@ -64,6 +64,14 @@ impl BlockArchetype {
     pub fn broad_rect(&self, coord: IVec2) -> IRect2 {
         self.broad_rect + coord
     }
+
+    #[inline]
+    fn spatial_data(&self, coord: IVec2) -> SpatialData {
+        SpatialData {
+            collision_rect: self.collision_rect(coord),
+            hint_rect: self.hint_rect(coord),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -90,7 +98,7 @@ pub struct BlockField {
 
     coord_index: ahash::AHashMap<u64, u32>,
     spatial_index: SpatialIndex,
-    broad_tree: BroadTree,
+    hgrid: HGrid<SpatialData>,
 }
 
 impl BlockField {
@@ -134,7 +142,7 @@ impl BlockField {
             coord_index: Default::default(),
             id_index: Default::default(),
             spatial_index: Default::default(),
-            broad_tree: Default::default(),
+            hgrid: HGrid::default(),
         }
     }
 
@@ -175,7 +183,7 @@ impl BlockField {
 
         // register spatial index
         self.spatial_index.insert(archetype.rect(block.coord), id);
-        self.broad_tree.insert(archetype.broad_rect(block.coord), id);
+        self.hgrid.insert(archetype.broad_rect(block.coord), id, archetype.spatial_data(block.coord));
 
         page.blocks.push(block);
         page.ids.push(id);
@@ -198,7 +206,7 @@ impl BlockField {
         // unregister spatial index
         let archetype = self.archetypes.get(block.archetype_id as usize).unwrap();
         self.spatial_index.remove(archetype.rect(block.coord));
-        self.broad_tree.remove(archetype.broad_rect(block.coord), id);
+        self.hgrid.remove(id);
 
         page.version += 1;
         Ok(block)
@@ -245,7 +253,7 @@ impl BlockField {
         // update spatial index
         self.spatial_index.remove(archetype.rect(block.coord));
         self.spatial_index.insert(archetype.rect(new_coord), id);
-        self.broad_tree.update(archetype.broad_rect(block.coord), archetype.broad_rect(new_coord), id);
+        self.hgrid.insert(archetype.broad_rect(new_coord), id, archetype.spatial_data(new_coord));
 
         // move owner
         let page_coord = Self::find_page_coord_ivec2(block.coord);
@@ -339,11 +347,7 @@ impl BlockField {
 
     #[inline]
     pub fn find_with_collision_rect(&self, rect: Rect2) -> impl Iterator<Item = &BlockId> {
-        self.broad_tree.find_rect(rect.floor().as_irect2()).filter_map(move |id| {
-            let block = self.get(*id).ok()?;
-            let archetype = &self.archetypes.get(block.archetype_id as usize).unwrap();
-            archetype.collision_rect(block.coord)?.intersects(&rect).then_some(id)
-        })
+        self.hgrid.collisions(rect)
     }
 
     // hint features
@@ -355,11 +359,7 @@ impl BlockField {
 
     #[inline]
     pub fn find_with_hint_rect(&self, rect: Rect2) -> impl Iterator<Item = &BlockId> {
-        self.broad_tree.find_rect(rect.floor().as_irect2()).filter_map(move |id| {
-            let block = self.get(*id).ok()?;
-            let archetype = &self.archetypes.get(block.archetype_id as usize).unwrap();
-            archetype.hint_rect(block.coord).intersects(&rect).then_some(id)
-        })
+        self.hgrid.hints(rect)
     }
 }
 

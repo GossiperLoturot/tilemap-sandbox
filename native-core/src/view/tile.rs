@@ -303,6 +303,8 @@ impl TileField {
                         panic!("no page available in pool (live:{}, dead:{})", live_count, dead_count);
                     };
 
+                    // A missing data page skips the buffer update below.
+                    rendering_server.multimesh_set_visible_instances(dead_page.multimesh, 0);
                     rendering_server.instance_set_visible(dead_page.instance, true);
 
                     self.live_pages.insert(page_coord, dead_page.spawn());

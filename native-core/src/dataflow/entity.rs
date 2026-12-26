@@ -55,7 +55,15 @@ impl EntityArchetype {
 
     #[inline]
     pub fn broad_rect(&self, coord: Vec2) -> IRect2 {
-        self.broad_rect + coord.floor().as_ivec2()
+        (self.broad_rect.as_rect2() + coord).trunc_over().as_irect2()
+    }
+
+    #[inline]
+    fn spatial_data(&self, coord: Vec2) -> SpatialData {
+        SpatialData {
+            collision_rect: self.collision_rect(coord),
+            hint_rect: self.hint_rect(coord),
+        }
     }
 }
 
@@ -82,7 +90,7 @@ pub struct EntityField {
     pages: Vec<EntityPage>,
 
     coord_index: ahash::AHashMap<u64, u32>,
-    broad_tree: BroadTree,
+    hgrid: HGrid<SpatialData>,
 }
 
 impl EntityField {
@@ -120,7 +128,7 @@ impl EntityField {
             archetypes,
             pages: Default::default(),
             coord_index: Default::default(),
-            broad_tree: Default::default(),
+            hgrid: HGrid::default(),
             id_index: Default::default(),
         }
     }
@@ -157,7 +165,7 @@ impl EntityField {
         let address = encode_address(page_id, local_id);
         let id = self.id_index.insert(address) as u64;
 
-        self.broad_tree.insert(archetype.broad_rect(entity.coord), id);
+        self.hgrid.insert(archetype.broad_rect(entity.coord), id, archetype.spatial_data(entity.coord));
         page.entities.push(entity);
         page.ids.push(id);
         page.version += 1;
@@ -176,8 +184,7 @@ impl EntityField {
             *self.id_index.get_mut(*id as usize).unwrap() = address;
         }
 
-        let archetype = &self.archetypes.get(entity.archetype_id as usize).unwrap();
-        self.broad_tree.remove(archetype.broad_rect(entity.coord), id);
+        self.hgrid.remove(id);
         page.version += 1;
         Ok(entity)
     }
@@ -218,8 +225,8 @@ impl EntityField {
             return Ok(id);
         }
 
-        let archetype = &self.archetypes.get(entity.archetype_id as usize).unwrap();
-        self.broad_tree.update(archetype.broad_rect(entity.coord), archetype.broad_rect(new_coord), id);
+        let archetype = &self.archetypes[entity.archetype_id as usize];
+        self.hgrid.insert(archetype.broad_rect(new_coord), id, archetype.spatial_data(new_coord));
 
         // move owner
         let page_coord = Self::find_page_coord(entity.coord);
@@ -296,11 +303,7 @@ impl EntityField {
 
     #[inline]
     pub fn find_with_collision_rect(&self, rect: Rect2) -> impl Iterator<Item = &EntityId> {
-        self.broad_tree.find_rect(rect.floor().as_irect2()).filter_map(move |id| {
-            let entity = self.get(*id).ok()?;
-            let archetype = &self.archetypes.get(entity.archetype_id as usize).unwrap();
-            archetype.collision_rect(entity.coord)?.intersects(&rect).then_some(id)
-        })
+        self.hgrid.collisions(rect)
     }
 
     // hint features
@@ -312,11 +315,7 @@ impl EntityField {
 
     #[inline]
     pub fn find_with_hint_rect(&self, rect: Rect2) -> impl Iterator<Item = &EntityId> {
-        self.broad_tree.find_rect(rect.floor().as_irect2()).filter_map(move |id| {
-            let entity = self.get(*id).ok()?;
-            let archetype = &self.archetypes.get(entity.archetype_id as usize).unwrap();
-            archetype.hint_rect(entity.coord).intersects(&rect).then_some(id)
-        })
+        self.hgrid.hints(rect)
     }
 }
 
@@ -525,6 +524,21 @@ mod tests {
         field.r#move(b, Vec2::splat(-128.5)).unwrap();
         assert!(field.find_with_hint_point(Vec2::ONE).next().is_none());
         assert!(field.find_with_hint_point(Vec2::splat(-128.0)).copied().eq([b]));
+    }
+
+    #[test]
+    fn rounded_edges_remain_searchable_after_insert_and_move() {
+        let mut field = make_entity_field();
+        let start = vec2(8.0_f32.next_down(), 0.0);
+        let id = field.insert(Entity { coord: start, ..Default::default() }).unwrap();
+        for boundary in [8.0_f32, 32.0] {
+            if boundary == 32.0 {
+                field.r#move(id, vec2(boundary.next_down(), 0.0)).unwrap();
+            }
+            let point = vec2(boundary + 1.0, 1.0);
+            assert!(field.find_with_collision_point(point).copied().eq([id]));
+            assert!(field.find_with_hint_point(point).copied().eq([id]));
+        }
     }
 
     #[test]
