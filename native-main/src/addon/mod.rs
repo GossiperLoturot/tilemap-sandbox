@@ -1,11 +1,14 @@
-pub(crate) mod crafting;
 mod animal;
-pub(crate) mod automation;
+mod automation;
 mod breakable;
 pub(crate) mod content;
+pub(crate) mod crafting;
+pub(crate) mod equipment;
 mod generator;
+mod industry;
 pub(crate) mod inventory;
 mod item_entity;
+pub(crate) mod logistics;
 mod movement;
 mod particle;
 mod player;
@@ -32,3 +35,6 @@ impl From<&'static str> for CommandError {
         Self::Rejected(message)
     }
 }
+
+#[cfg(test)]
+mod industry_tests;

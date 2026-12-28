@@ -71,15 +71,15 @@ impl From<&'static str> for TransferError {
     }
 }
 
-pub fn transfer(
+fn transfer(
     flow: &mut Dataflow,
     bag: InventoryId,
     inventory_id: InventoryId,
     item_id: u16,
     amount: u32,
-    deposit: bool,
+    direction: Direction,
 ) -> Result<u32, TransferError> {
-    let (source, destination) = if deposit {
+    let (source, destination) = if matches!(direction, Direction::Deposit) {
         (bag, inventory_id)
     } else {
         (inventory_id, bag)
@@ -103,7 +103,7 @@ pub fn transfer(
         },
     )
     .map(|_| amount)
-    .map_err(|_| TransferError::Rejected("移動できません"))
+    .map_err(|_| TransferError::Rejected("Cannot transfer items"))
 }
 pub(crate) struct StartingItems(pub Vec<native_core::dataflow::ItemStack>);
 impl Resource for StartingItems {}
@@ -118,4 +118,66 @@ pub(crate) fn initialize(flow: &mut Dataflow) -> Result<(), native_core::dataflo
         flow.insert_item(id, item)?;
     }
     Ok(())
+}
+
+use super::industry::{AutomationResource, INPUT, PROCESSING, find_equipment};
+use native_core::IVec2;
+#[derive(Clone, Copy)]
+pub(crate) enum Direction {
+    Deposit,
+    Withdraw,
+}
+
+pub(crate) fn version(f: &Dataflow) -> i64 {
+    global(f)
+        .and_then(|i| f.get_inventory(i).ok())
+        .map_or(-1, |x| x.version as i64)
+}
+pub(crate) fn stack_limit(f: &Dataflow) -> u32 {
+    global(f)
+        .and_then(|id| f.get_inventory(id).ok())
+        .and_then(|x| f.get_inventory_archetype(x.archetype_id).ok())
+        .map_or(0, |x| x.max_stack)
+}
+pub(crate) fn global_items(f: &Dataflow) -> &[ItemStack] {
+    global(f)
+        .and_then(|id| f.get_inventory(id).ok())
+        .map_or(&[], |x| &x.stacks)
+}
+pub(crate) fn amount(f: &Dataflow, item: u16) -> u32 {
+    global(f)
+        .and_then(|id| f.get_item_amount(id, item).ok())
+        .unwrap_or_default()
+}
+pub(crate) fn transfer_equipment(
+    flow: &mut Dataflow,
+    coord: IVec2,
+    slot: u16,
+    item_id: u16,
+    amount: u32,
+    direction: Direction,
+) -> Result<u32, TransferError> {
+    let id = find_equipment(flow, coord)?;
+    let bag = global(flow).ok_or("Shared inventory not found")?;
+    let cell = flow.find_resources::<AutomationResource>().unwrap();
+    let deposit = matches!(direction, Direction::Deposit);
+    let inventory_id = {
+        let resource = cell.borrow().unwrap();
+        let kind = flow.get_block(id).unwrap().archetype_id;
+        let info = &resource.definitions[&kind];
+        if info.role == "inlet" {
+            return Err("Use the base management terminal".into());
+        }
+        let inventory_id = info
+            .inventory(flow, id, slot)
+            .ok_or("Inventory not found")?;
+        if slot == PROCESSING || (deposit && slot != INPUT) {
+            return Err("Cannot transfer items".into());
+        }
+        if deposit && !info.accepts_item(item_id) {
+            return Err("Incompatible material".into());
+        }
+        inventory_id
+    };
+    transfer(flow, bag, inventory_id, item_id, amount, direction)
 }

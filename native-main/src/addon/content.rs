@@ -8,8 +8,8 @@ use super::{
     AnimalEventHandler, AnimalResource, DiscreteGenerator, Generator, GeneratorResource,
     PlayerEventHandler, PlayerResource, PlayerSettings, PlayerSpawnResource, RandomGenerator,
     WanderSettings,
-    automation::{AutomationEventHandler, AutomationInfo, AutomationResource, ProcessInfo},
     breakable::{BreakableResource, TileHarvest},
+    industry::{AutomationEventHandler, AutomationInfo, AutomationResource, ProcessInfo},
     inventory::{CatalogEntry, InventoryResource},
     item_entity::{DropSettings, ItemEntityEventHandler, ItemEntityResource},
     particle::{ParticleEventHandler, ParticleResource, ParticleSettings},
@@ -26,10 +26,6 @@ type Bounds = [[f32; 2]; 2];
 #[serde(deny_unknown_fields)]
 struct Content {
     craft_limit: u32,
-    #[serde(default, rename = "warehouse_capacity")]
-    _legacy_warehouse_capacity: Option<u32>,
-    #[serde(default, rename = "storage_capacity")]
-    _legacy_storage_capacity: Option<u32>,
     ticks_per_cell: u32,
     #[serde(default)]
     starting_items: Vec<StackDef>,
@@ -618,10 +614,7 @@ impl AutomationDef {
         inventory_archetype_id: u16,
     ) -> Result<AutomationInfo> {
         require(
-            matches!(
-                self.role.as_str(),
-                "" | "warehouse" | "inlet" | "storage" | "assembler"
-            ),
+            matches!(self.role.as_str(), "" | "inlet" | "assembler"),
             format_args!("{owner}: unknown role"),
         )?;
         let process = self
@@ -923,11 +916,11 @@ mod tests {
         let content = Content::parse(STANDARD).unwrap();
         let resolved = content.resolve().unwrap();
         assert_eq!(resolved.generators.len(), 8);
-        assert_eq!(resolved.automation.catalog.len(), 8);
+        assert_eq!(resolved.automation.catalog.len(), 6);
         assert_eq!(resolved.harvest.tiles.len(), 1);
         assert_eq!(resolved.harvest.blocks.len(), 5);
-        assert_eq!(resolved.inventory.entries.len(), 16);
-        assert_eq!(resolved.starting_items.len(), 9);
+        assert_eq!(resolved.inventory.entries.len(), 14);
+        assert_eq!(resolved.starting_items.len(), 7);
     }
 
     #[test]

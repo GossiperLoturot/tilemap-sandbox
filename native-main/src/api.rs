@@ -1,5 +1,5 @@
 use crate::{
-    addon::{self, PlayerSystem, automation as a, crafting},
+    addon::{self, PlayerSystem, crafting, equipment, inventory, logistics},
     types::*,
 };
 use core::dataflow::Dataflow;
@@ -35,11 +35,6 @@ struct Game {
     version: i64,
 }
 
-fn version(f: &Dataflow) -> i64 {
-    crate::addon::inventory::global(f)
-        .and_then(|i| f.get_inventory(i).ok())
-        .map_or(-1, |x| x.version as i64)
-}
 fn val<T: FromGodot + Default>(d: &VarDictionary, k: &str) -> T {
     d.get(k).and_then(|v| v.try_to().ok()).unwrap_or_default()
 }
@@ -63,7 +58,7 @@ impl Game {
                 )
             })
             .collect();
-        let blocks = a::catalog(f)
+        let blocks = equipment::catalog(f)
             .iter_shared()
             .map(|(i, d)| {
                 let i = i.to::<i64>();
@@ -91,7 +86,7 @@ impl Game {
             })
             .collect();
         Self {
-            version: version(f),
+            version: inventory::version(f),
             items,
             blocks,
             recipes,
@@ -119,7 +114,7 @@ fn selection(f: &Dataflow, m: i64, p: Vector2) -> Option<Gd<SelectionInfo>> {
 }
 
 fn equipment(f: &Dataflow, p: Vector2i) -> Option<Gd<EquipmentInfo>> {
-    let d = a::inspect(f, cellv(p));
+    let d = equipment::inspect(f, cellv(p));
     if d.is_empty() {
         return None;
     }
@@ -149,14 +144,23 @@ fn equipment(f: &Dataflow, p: Vector2i) -> Option<Gd<EquipmentInfo>> {
 fn craft_error(error: crafting::Failure) -> (i64, &'static str) {
     use crafting::Failure::*;
     match error {
-        Invalid => (ErrorCode::INVALID_ARGUMENT, "無効なレシピ"),
-        Machine => (ErrorCode::MACHINE_UNAVAILABLE, "必要設備に空きがありません"),
-        Missing => (ErrorCode::INSUFFICIENT_ITEMS, "材料不足"),
-        Score => (ErrorCode::CRAFT_SCORE_EXCEEDED, "スコア上限超過"),
-        Auto => (ErrorCode::AUTO_SUPPLIED, "自動納入対象"),
-        Cycle => (ErrorCode::CYCLIC_RECIPE, "循環または工程過多"),
-        Full => (ErrorCode::INVENTORY_FULL, "共有在庫に空きがありません"),
-        Overflow => (ErrorCode::INVALID_ARGUMENT, "生成数量の上限超過"),
+        Invalid => (ErrorCode::INVALID_ARGUMENT, "Invalid recipe"),
+        Machine => (
+            ErrorCode::MACHINE_UNAVAILABLE,
+            "No required machine is available",
+        ),
+        Missing => (ErrorCode::INSUFFICIENT_ITEMS, "Insufficient materials"),
+        Score => (
+            ErrorCode::CRAFT_SCORE_EXCEEDED,
+            "Crafting score limit exceeded",
+        ),
+        Auto => (ErrorCode::AUTO_SUPPLIED, "Supplied automatically"),
+        Cycle => (ErrorCode::CYCLIC_RECIPE, "Recipe cycle or too many steps"),
+        Full => (ErrorCode::INVENTORY_FULL, "Shared inventory is full"),
+        Overflow => (
+            ErrorCode::INVALID_ARGUMENT,
+            "Output quantity limit exceeded",
+        ),
     }
 }
 
@@ -165,11 +169,11 @@ fn fail(code: i64, msg: &str) -> Gd<ActionResult> {
 }
 
 fn invalid() -> Gd<ActionResult> {
-    fail(ErrorCode::INVALID_ARGUMENT, "引数が不正です")
+    fail(ErrorCode::INVALID_ARGUMENT, "Invalid arguments")
 }
 
 fn closed() -> Gd<ActionResult> {
-    fail(ErrorCode::NOT_INITIALIZED, "未初期化")
+    fail(ErrorCode::NOT_INITIALIZED, "Not initialized")
 }
 
 fn ok() -> Gd<ActionResult> {
@@ -198,8 +202,8 @@ fn action(r: Result<(), addon::CommandError>, code: i64) -> Gd<ActionResult> {
 fn transfer_error(e: addon::inventory::TransferError) -> Gd<TransferResult> {
     use addon::inventory::TransferError::*;
     let error = match e {
-        Empty => fail(ErrorCode::INSUFFICIENT_ITEMS, "在庫不足"),
-        Full => fail(ErrorCode::INVENTORY_FULL, "移動先が満杯です"),
+        Empty => fail(ErrorCode::INSUFFICIENT_ITEMS, "Not enough items"),
+        Full => fail(ErrorCode::INVENTORY_FULL, "Destination inventory is full"),
         Rejected(message) => fail(ErrorCode::INVALID_OPERATION, message),
     };
     transfer(error, 0)
@@ -382,7 +386,7 @@ impl Context {
         }
 
         let collected = addon::inventory::drain_events(&context.dataflow);
-        let v = version(&context.dataflow);
+        let v = inventory::version(&context.dataflow);
         let old = std::mem::replace(&mut g.version, v);
         drop(state);
         if old != v {
@@ -451,7 +455,7 @@ impl PlayerAPI {
         session!(self, game, closed());
         let f = &mut game.context.dataflow;
         if PlayerSystem::location(f).is_some() {
-            return fail(ErrorCode::ALREADY_EXISTS, "生成済み");
+            return fail(ErrorCode::ALREADY_EXISTS, "Player already spawned");
         }
         match addon::PlayerSpawnSystem::spawn(f) {
             Ok(_) => ok(),
@@ -544,14 +548,39 @@ pub struct InventoryAPI {
 
 #[godot_api]
 impl InventoryAPI {
+    fn transfer_equipment(
+        &self,
+        cell: Vector2i,
+        slot_id: i64,
+        item_id: i64,
+        amount: i64,
+        direction: inventory::Direction,
+    ) -> Gd<TransferResult> {
+        session!(self, game, transfer(closed(), 0));
+        let f = &mut game.context.dataflow;
+        if !game.items.contains_key(&item_id)
+            || !(1..=u32::MAX as i64).contains(&amount)
+            || !(0..InventorySlot::COUNT).contains(&slot_id)
+        {
+            return transfer(invalid(), 0);
+        }
+        match inventory::transfer_equipment(
+            f,
+            cellv(cell),
+            slot_id as u16,
+            item_id as u16,
+            amount as u32,
+            direction,
+        ) {
+            Ok(n) => transfer(ok(), n),
+            Err(e) => transfer_error(e),
+        }
+    }
     #[func]
     fn get_global_stack_limit(&self) -> i64 {
         session!(self, game, 0);
         let f = &game.context.dataflow;
-        addon::inventory::global(f)
-            .and_then(|id| f.get_inventory(id).ok())
-            .and_then(|x| f.get_inventory_archetype(x.archetype_id).ok())
-            .map_or(0, |x| x.max_stack.into())
+        inventory::stack_limit(f).into()
     }
     #[signal]
     fn global_changed(version: i64);
@@ -563,26 +592,23 @@ impl InventoryAPI {
     fn get_global_items(&self) -> Array<Gd<ItemStack>> {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
-        crate::addon::inventory::global(f)
-            .and_then(|id| f.get_inventory(id).ok())
-            .map(|x| stacks(&x.stacks))
-            .unwrap_or_default()
+        stacks(inventory::global_items(f))
     }
 
     #[func]
     fn get_global_version(&self) -> i64 {
         session!(self, game, -1);
         let f = &mut game.context.dataflow;
-        version(f)
+        inventory::version(f)
     }
 
     #[func]
     fn get_global_amount(&self, item_id: i64) -> i64 {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
-        crate::addon::inventory::global(f)
-            .and_then(|id| f.get_item_amount(id, item_id.try_into().ok()?).ok())
-            .unwrap_or_default() as i64
+        item_id
+            .try_into()
+            .map_or(0, |id| inventory::amount(f, id).into())
     }
 
     #[func]
@@ -593,25 +619,13 @@ impl InventoryAPI {
         item_id: i64,
         amount: i64,
     ) -> Gd<TransferResult> {
-        session!(self, game, transfer(closed(), 0));
-        let f = &mut game.context.dataflow;
-        if !game.items.contains_key(&item_id)
-            || !(1..=u32::MAX as i64).contains(&amount)
-            || !(0..InventorySlot::COUNT).contains(&slot_id)
-        {
-            return transfer(invalid(), 0);
-        }
-        match a::transfer(
-            f,
-            cellv(cell),
-            slot_id as u16,
-            item_id as u16,
-            amount as u32,
-            true,
-        ) {
-            Ok(n) => transfer(ok(), n),
-            Err(e) => transfer_error(e),
-        }
+        self.transfer_equipment(
+            cell,
+            slot_id,
+            item_id,
+            amount,
+            inventory::Direction::Deposit,
+        )
     }
 
     #[func]
@@ -622,25 +636,13 @@ impl InventoryAPI {
         item_id: i64,
         amount: i64,
     ) -> Gd<TransferResult> {
-        session!(self, game, transfer(closed(), 0));
-        let f = &mut game.context.dataflow;
-        if !game.items.contains_key(&item_id)
-            || !(1..=u32::MAX as i64).contains(&amount)
-            || !(0..InventorySlot::COUNT).contains(&slot_id)
-        {
-            return transfer(invalid(), 0);
-        }
-        match a::transfer(
-            f,
-            cellv(cell),
-            slot_id as u16,
-            item_id as u16,
-            amount as u32,
-            false,
-        ) {
-            Ok(n) => transfer(ok(), n),
-            Err(e) => transfer_error(e),
-        }
+        self.transfer_equipment(
+            cell,
+            slot_id,
+            item_id,
+            amount,
+            inventory::Direction::Withdraw,
+        )
     }
 }
 
@@ -675,7 +677,7 @@ impl SelectionAPI {
             return invalid();
         }
         action(
-            addon::BreakableSystem::harvest(f, mode as i32, vec(world_position)),
+            addon::SelectionSystem::harvest(f, mode as i32, vec(world_position)),
             ErrorCode::INVALID_OPERATION,
         )
     }
@@ -694,7 +696,7 @@ impl EquipmentAPI {
     fn get_all(&self) -> Array<Gd<EquipmentState>> {
         session!(self, game, Default::default());
         let f = &game.context.dataflow;
-        a::equipment_states(f)
+        equipment::equipment_states(f)
             .into_iter()
             .map(|(p, kind, status)| {
                 EquipmentState::make(Vector2i::new(p.x, p.y), kind.into(), status.into())
@@ -705,7 +707,7 @@ impl EquipmentAPI {
     fn exists_at(&self, cell: Vector2i) -> bool {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
-        a::find_equipment(f, cellv(cell)).is_ok()
+        equipment::find_equipment(f, cellv(cell)).is_ok()
     }
 
     #[func]
@@ -720,7 +722,7 @@ impl EquipmentAPI {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
         game.blocks.contains_key(&block_type_id)
-            && a::can_place(f, block_type_id as u16, cellv(cell))
+            && equipment::can_place(f, block_type_id as u16, cellv(cell))
     }
 
     #[func]
@@ -731,7 +733,7 @@ impl EquipmentAPI {
             return invalid();
         }
         action(
-            a::place(f, block_type_id as u16, cellv(cell)),
+            equipment::place(f, block_type_id as u16, cellv(cell)),
             ErrorCode::PLACEMENT_BLOCKED,
         )
     }
@@ -740,7 +742,10 @@ impl EquipmentAPI {
     fn remove(&self, cell: Vector2i) -> Gd<ActionResult> {
         session!(self, game, closed());
         let f = &mut game.context.dataflow;
-        action(a::remove(f, cellv(cell)), ErrorCode::INVALID_OPERATION)
+        action(
+            equipment::remove(f, cellv(cell)),
+            ErrorCode::INVALID_OPERATION,
+        )
     }
 
     #[func]
@@ -748,7 +753,7 @@ impl EquipmentAPI {
         session!(self, game, closed());
         let f = &mut game.context.dataflow;
         action(
-            a::enable(f, cellv(cell), enabled),
+            equipment::enable(f, cellv(cell), enabled),
             ErrorCode::INVALID_OPERATION,
         )
     }
@@ -767,7 +772,7 @@ impl LogisticsAPI {
     fn can_connect(&self, path: Array<Vector2i>) -> bool {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
-        a::can_connect(f, &route(path))
+        logistics::can_connect(f, &route(path))
     }
 
     #[func]
@@ -775,10 +780,15 @@ impl LogisticsAPI {
         session!(
             self,
             game,
-            LineResult::make(false, ErrorCode::NOT_INITIALIZED, "未初期化".into(), -1)
+            LineResult::make(
+                false,
+                ErrorCode::NOT_INITIALIZED,
+                "Not initialized".into(),
+                -1
+            )
         );
         let f = &mut game.context.dataflow;
-        match a::link(f, route(path)) {
+        match logistics::link(f, route(path)) {
             Ok(id) => LineResult::make(true, 0, GString::new(), id),
             Err(e) => {
                 let (code, message) = reason(e, ErrorCode::INVALID_CONNECTION);
@@ -791,21 +801,21 @@ impl LogisticsAPI {
     fn remove_line(&self, line_id: i64) -> Gd<ActionResult> {
         session!(self, game, closed());
         let f = &mut game.context.dataflow;
-        action(a::unlink(f, line_id), ErrorCode::NOT_FOUND)
+        action(logistics::unlink(f, line_id), ErrorCode::NOT_FOUND)
     }
 
     #[func]
     fn get_line(&self, line_id: i64) -> Option<Gd<LineInfo>> {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
-        a::lines(f, Some(line_id)).get(0)
+        logistics::lines(f, Some(line_id)).get(0)
     }
 
     #[func]
     fn get_lines(&self) -> Array<Gd<LineInfo>> {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
-        a::lines(f, None)
+        logistics::lines(f, None)
     }
 }
 

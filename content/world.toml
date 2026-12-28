@@ -4,8 +4,6 @@ ticks_per_cell = 4
 # Content IDs are shared across all kinds. Arrays preserve registration and display order.
 # Rectangles are [[min_x, min_y], [max_x, max_y]] in world units.
 starting_items = [
-    { item = "demo:warehouse_item", amount = 2 },
-    { item = "demo:storage_item", amount = 2 },
     { item = "demo:inlet_item", amount = 2 },
     { item = "demo:assembler_item", amount = 2 },
     { item = "demo:potion", amount = 12 },
@@ -288,34 +286,6 @@ target = "entity_bird"
 density = 0.01
 
 [[blocks]]
-id = "demo:warehouse"
-display_name = "倉庫"
-size = [2, 2]
-rendering_rect = [[0.0,0.0],[2.0,2.0]]
-collision_rect = [[0.0,0.0],[2.0,2.0]]
-sprites = [{ images = ["res://images/equipment_chest.png"] }]
-automation = { role = "warehouse", item = "demo:warehouse_item", max_variety = 4, max_stack = 64, rate = 1 }
-
-[[items]]
-id = "demo:warehouse_item"
-display_name = "倉庫"
-icon = "res://images/equipment_chest.png"
-
-[[blocks]]
-id = "demo:storage"
-display_name = "保管ユニット"
-size = [1, 1]
-rendering_rect = [[0.0,0.0],[1.0,1.0]]
-collision_rect = [[0.0,0.0],[1.0,1.0]]
-sprites = [{ images = ["res://images/equipment_chest.png"] }]
-automation = { role = "storage", item = "demo:storage_item", max_variety = 4, max_stack = 64, rate = 1 }
-
-[[items]]
-id = "demo:storage_item"
-display_name = "保管ユニット"
-icon = "res://images/equipment_chest.png"
-
-[[blocks]]
 id = "demo:inlet"
 display_name = "搬入口"
 size = [1, 1]
@@ -391,22 +361,6 @@ craft_score = 20
 ticks = 60
 take = [{item="item_grass",amount=2}]
 give = [{item="demo:belt_item",amount=1}]
-
-[[recipes]]
-id = "build_warehouse"
-craft_score = 20
-
-ticks = 60
-take = [{item="item_wood",amount=2}]
-give = [{item="demo:warehouse_item",amount=1}]
-
-[[recipes]]
-id = "build_storage"
-craft_score = 20
-
-ticks = 60
-take = [{item="item_wood",amount=2}]
-give = [{item="demo:storage_item",amount=1}]
 
 [[recipes]]
 id = "build_inlet"

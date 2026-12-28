@@ -20,6 +20,13 @@ pub(super) struct Selection {
 
 pub struct SelectionSystem;
 impl SelectionSystem {
+    pub fn harvest(f: &mut Dataflow, mode: i32, p: Vec2) -> Result<(), super::CommandError> {
+        let Some(s) = SelectionSystem::select(f, mode, p) else {
+            return Err(super::CommandError::NotFound("Target not found"));
+        };
+        super::BreakableSystem::harvest(f, s)
+    }
+
     pub(super) fn select(flow: &Dataflow, mode: i32, position: Vec2) -> Option<Selection> {
         let coord = position.floor().as_ivec2();
         use crate::types::SelectionMode;

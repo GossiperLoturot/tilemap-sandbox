@@ -179,7 +179,7 @@ func refresh():
 			select_mode(SelectionMode.NONE)
 			return
 		equipment_panel.equipment(catalog[data.block_type_id].title,data)
-		allow_deposit = not catalog[data.block_type_id].role in ["warehouse","storage","inlet"] and data.slots.has(InventorySlot.INPUT)
+		allow_deposit = catalog[data.block_type_id].role != "inlet" and data.slots.has(InventorySlot.INPUT)
 	player_inventory.display(global_items, not allow_deposit)
 
 func action(parent, text, callback):

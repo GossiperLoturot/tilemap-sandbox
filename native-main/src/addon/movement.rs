@@ -1,4 +1,4 @@
-use super::automation::AutomationResource;
+use super::industry::AutomationResource;
 use native_core::{
     Vec2,
     dataflow::{Dataflow, Entity},

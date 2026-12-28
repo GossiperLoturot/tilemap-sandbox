@@ -1,8 +1,5 @@
 //! Synchronous manual crafting. All intermediate stock belongs to a single call.
-use super::{
-    automation::{self, AutomationResource},
-    inventory,
-};
+use super::{equipment, industry::AutomationResource, inventory, logistics};
 use native_core::dataflow::{Dataflow, ItemStack};
 use std::collections::{BTreeMap, HashSet};
 
@@ -55,7 +52,7 @@ impl Planner<'_> {
                 self.result.machines.push(kind);
             }
             self.result.score += u64::from(recipe.score.div_ceil(2));
-            if !automation::available(self.flow, r, kind) {
+            if !equipment::available(self.flow, r, kind) {
                 return Err(Failure::Machine);
             }
         } else {
@@ -108,7 +105,7 @@ pub(crate) fn plan(f: &Dataflow, index: usize) -> CraftPlan {
     let mut planner = Planner {
         flow: f,
         resource: &r,
-        auto: automation::supplied(f, &r),
+        auto: logistics::supplied(f, &r),
         stock: original.clone(),
         path: vec![],
         steps: 0,

@@ -1,6 +1,8 @@
-use super::{ItemEntitySystem, ParticleSystem, SelectionSystem, selection::Target};
+use super::{ItemEntitySystem, ParticleSystem, selection::Target};
 use ahash::AHashMap;
-use native_core::{Vec2, dataflow::*};
+#[cfg(test)]
+use native_core::Vec2;
+use native_core::dataflow::*;
 
 #[derive(Clone)]
 pub(super) struct TileHarvest {
@@ -17,21 +19,21 @@ impl Resource for BreakableResource {}
 
 pub struct BreakableSystem;
 impl BreakableSystem {
-    pub fn harvest(f: &mut Dataflow, mode: i32, p: Vec2) -> Result<(), super::CommandError> {
-        let Some(s) = SelectionSystem::select(f, mode, p) else {
-            return Err(super::CommandError::NotFound("対象がありません"));
-        };
+    pub(super) fn harvest(
+        f: &mut Dataflow,
+        s: super::selection::Selection,
+    ) -> Result<(), super::CommandError> {
         let coord = (s.rect.min + s.rect.max) * 0.5;
         let scatter = matches!(s.target, Target::Block(..));
         let item = match &s.target {
             Target::Tile(_, info) => info.drop,
             Target::Block(_, item) => *item,
-            Target::View => return Err("採集できません".into()),
+            Target::View => return Err("Cannot harvest this target".into()),
         };
         // Reserve the drop before changing the terrain. Roll it back on rejection.
         let drop = if let Some(item) = item {
             let Ok(id) = ItemEntitySystem::spawn(f, coord, item) else {
-                return Err("生成できません".into());
+                return Err("Failed to spawn item".into());
             };
             Some(id)
         } else {
@@ -59,7 +61,7 @@ impl BreakableSystem {
             if let Some(id) = drop {
                 let _ = f.remove_entity(id);
             }
-            return Err("採集できません".into());
+            return Err("Cannot harvest this target".into());
         }
 
         if scatter {
@@ -192,7 +194,10 @@ mod tests {
         .unwrap();
         let bounds = hint_rect + coord.as_vec2();
         let center = (bounds.min + bounds.max) * 0.5;
-        assert_eq!(BreakableSystem::harvest(&mut f, 2, center), Ok(()));
+        assert_eq!(
+            crate::addon::SelectionSystem::harvest(&mut f, 2, center),
+            Ok(())
+        );
         let particles = f.find_resources::<ParticleResource>().unwrap();
         let drops = f.find_resources::<ItemEntityResource>().unwrap();
         let effects: Vec<_> = particles
