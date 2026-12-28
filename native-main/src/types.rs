@@ -28,15 +28,13 @@ record!(TransferResult, success: bool, error_code: i64, message: GString, transf
 record!(LineResult, success: bool, error_code: i64, message: GString, line_id: i64);
 record!(ItemInfo, item_id: i64, title: GString, image: GString, description: GString);
 record!(BlockInfo, block_type_id: i64, item_id: i64, title: GString, footprint: Vector2i, role: GString, belt: bool, input: bool, output: bool);
-record!(RecipeInfo, recipe_id: i64, inputs: Array<Gd<ItemStack>>, outputs: Array<Gd<ItemStack>>, ticks: i64, machine: i64);
+record!(RecipeInfo, recipe_id: i64, inputs: Array<Gd<ItemStack>>, outputs: Array<Gd<ItemStack>>, ticks: i64, machine: i64, craft_score: i64);
 record!(ItemStack, item_id: i64, amount: i64);
 record!(SelectionInfo, title: GString, rect: Rect2, harvestable: bool);
 record!(EquipmentInfo, block_type_id: i64, cell: Vector2i, enabled: bool, status: GString, elapsed: i64, ticks: i64, slots: VarDictionary);
 record!(LineInfo, line_id: i64, path: PackedVector2Array, progress: f32, blocked: bool);
-record!(RecipePreview, recipe_id: i64, label: GString, can_start: bool);
+record!(CraftPreview, recipe_id: i64, can_craft: bool, error_code: i64, message: GString, score: i64, score_limit: i64, required_items: Array<Gd<ItemStack>>, required_machines: PackedInt32Array, outputs: Array<Gd<ItemStack>>);
 record!(EquipmentState, cell: Vector2i, block_type_id: i64, status: GString);
-record!(ProductionSnapshot, recipes: Array<Gd<RecipePreview>>, equipment: Array<Gd<EquipmentState>>, message: GString, order_count: i64, queue: GString, stack_limit: i64);
-record!(OrderInfo, recipe_id: i64, active: bool, current_step_recipe_id: i64, remaining_ticks: i64, remaining_steps: i64);
 
 #[derive(GodotClass)]
 #[class(no_init)]
@@ -68,6 +66,14 @@ impl ErrorCode {
     pub const CONTENT_ERROR: i64 = 10;
     #[constant]
     pub const INTERNAL_ERROR: i64 = 11;
+    #[constant]
+    pub const MACHINE_UNAVAILABLE: i64 = 12;
+    #[constant]
+    pub const CRAFT_SCORE_EXCEEDED: i64 = 13;
+    #[constant]
+    pub const AUTO_SUPPLIED: i64 = 14;
+    #[constant]
+    pub const CYCLIC_RECIPE: i64 = 15;
 }
 
 #[derive(GodotClass)]

@@ -98,8 +98,8 @@ pub(super) struct AutomationResource {
     pub(super) definitions: AHashMap<u16, AutomationInfo>,
     states: AHashMap<BlockId, AutomationState>,
     item_priorities: Vec<usize>,
-    recipes: Vec<ProcessInfo>,
-    net: Industry,
+    pub(super) recipes: Vec<ProcessInfo>,
+    net: LogisticsState,
 }
 
 impl Resource for AutomationResource {}
@@ -118,7 +118,7 @@ impl AutomationResource {
             definitions,
             item_priorities,
             recipes,
-            net: Industry::default(),
+            net: LogisticsState::default(),
             states: AHashMap::new(),
         }
     }
@@ -286,9 +286,6 @@ pub(crate) fn remove(flow: &mut Dataflow, coord: IVec2) -> Outcome {
         );
     }
 
-    if r.net.active == Some(id) {
-        return Err("製造中です".into());
-    }
     for &other in r.states.keys().filter(|&&x| x != id) {
         if matches!(role(flow, &r, other), "storage" | "inlet")
             && !connected(flow, &r, flow.get_block(other).unwrap().coord, Some(id))
@@ -346,20 +343,22 @@ pub(crate) fn enable(flow: &mut Dataflow, coord: IVec2, enabled: bool) -> Outcom
     Ok(())
 }
 
-pub(crate) fn inspect(flow: &Dataflow, coord: IVec2) -> VarDictionary {
-    let Ok(id) = find_equipment(flow, coord) else {
-        return Default::default();
-    };
-    let kind = flow.get_block(id).unwrap().archetype_id;
-    let cell = flow.find_resources::<AutomationResource>().unwrap();
-    let resource = cell.borrow().unwrap();
-    let state = &resource.states[&id];
-    let info = &resource.definitions[&kind];
+pub(super) fn available(f: &Dataflow, r: &AutomationResource, kind: u16) -> bool {
+    r.states.iter().any(|(id, s)| {
+        !s.stop_requested
+            && s.elapsed == 0
+            && f.get_block(*id).is_ok_and(|b| b.archetype_id == kind)
+    })
+}
+fn equipment_status(
+    flow: &Dataflow,
+    id: BlockId,
+    info: &AutomationInfo,
+    state: &AutomationState,
+) -> &'static str {
     let ticks = info.process.as_ref().map_or(0, |p| p.ticks);
     let enabled = !state.stop_requested;
-    let status = if resource.net.active == Some(id) {
-        "製造注文を処理中"
-    } else if !enabled && state.elapsed == 0 {
+    if !enabled && state.elapsed == 0 {
         "停止中"
     } else if ticks > 0 && state.elapsed == ticks {
         "出力満杯"
@@ -376,7 +375,38 @@ pub(crate) fn inspect(flow: &Dataflow, coord: IVec2) -> VarDictionary {
         "材料不足"
     } else {
         "稼働中"
+    }
+}
+
+pub(crate) fn equipment_states(f: &Dataflow) -> Vec<(IVec2, u16, &'static str)> {
+    let cell = f.find_resources::<AutomationResource>().unwrap();
+    let r = cell.borrow().unwrap();
+    let mut ids: Vec<_> = r.states.keys().copied().collect();
+    ids.sort_unstable();
+    ids.into_iter()
+        .map(|id| {
+            let b = f.get_block(id).unwrap();
+            let kind = b.archetype_id;
+            (
+                b.coord,
+                kind,
+                equipment_status(f, id, &r.definitions[&kind], &r.states[&id]),
+            )
+        })
+        .collect()
+}
+pub(crate) fn inspect(flow: &Dataflow, coord: IVec2) -> VarDictionary {
+    let Ok(id) = find_equipment(flow, coord) else {
+        return Default::default();
     };
+    let kind = flow.get_block(id).unwrap().archetype_id;
+    let cell = flow.find_resources::<AutomationResource>().unwrap();
+    let resource = cell.borrow().unwrap();
+    let state = &resource.states[&id];
+    let info = &resource.definitions[&kind];
+    let ticks = info.process.as_ref().map_or(0, |p| p.ticks);
+    let enabled = !state.stop_requested;
+    let status = equipment_status(flow, id, info, state);
     let mut slots = VarDictionary::new();
     for &slot in info.inventory_roles() {
         if let Some(inventory_id) = info.inventory(flow, id, slot) {
@@ -468,11 +498,9 @@ impl AutomationSystem {
         }
         order.sort_unstable_by_key(|machine| (machine.coord.x, machine.coord.y));
         for _ in 0..ticks {
-            industry_tick(flow, &mut resource);
             let AutomationResource {
                 definitions,
                 states,
-                net,
                 ..
             } = &mut *resource;
             'machine: for &Machine {
@@ -484,9 +512,6 @@ impl AutomationSystem {
                 ..
             } in &order
             {
-                if net.active == Some(id) {
-                    continue;
-                }
                 let Some(recipe) = &definitions[&kind].process else {
                     continue;
                 };
@@ -795,36 +820,84 @@ mod tests {
     }
 
     #[test]
-    fn recursive_craft_score_and_cancel() {
+    fn crafting_inventory_and_machine_constraints() {
+        use crate::addon::crafting::{Failure, craft, plan};
         let mut f = world(IVec2::ONE, |_| {});
-        let base = crate::addon::inventory::global(&f).unwrap();
-        f.insert_item(base, item(0, 8)).unwrap();
-        assert!(order(&mut f, 2).is_err());
+        let base = inventory::global(&f).unwrap();
         place(&mut f, 7, 0);
-        place(&mut f, 2, 1);
-        assert_eq!(order(&mut f, 4), Err("スコア上限超過".into()));
-        order(&mut f, 2).unwrap();
-        run(&mut f, 2);
-        assert!(order(&mut f, 1).is_err());
-        assert!(remove(&mut f, IVec2::X).is_err());
-        order(&mut f, -1).unwrap();
-        assert_eq!(f.get_item_amount(base, 0).unwrap(), 8);
-        order(&mut f, 2).unwrap();
-        run(&mut f, 140);
-        let product = f
-            .find_resources::<AutomationResource>()
-            .unwrap()
-            .borrow()
-            .unwrap()
-            .recipes[2]
-            .give[0]
-            .archetype_id;
-        assert_eq!(f.get_item_amount(base, product).unwrap(), 1);
-        assert_eq!(f.get_item_amount(base, 0).unwrap(), 4);
+        let furnace = place(&mut f, 2, 1);
+        f.insert_item(base, item(0, 6)).unwrap();
+        f.insert_item(base, item(1, 1)).unwrap();
+        let preview = plan(&f, 2);
+        assert_eq!(preview.consumed, vec![item(0, 2), item(1, 1)]);
+        let gear = preview.produced[0].archetype_id;
+        f.insert_item(base, item(gear, 64)).unwrap();
+        let version = f.get_inventory(base).unwrap().version;
+        assert_eq!(craft(&mut f, 2), Err(Failure::Full));
+        assert_eq!(f.get_inventory(base).unwrap().version, version);
+        assert_eq!(f.get_item_amount(base, 0).unwrap(), 6);
+        f.remove_item(base, item(gear, 64)).unwrap();
+        let input = f.get_block_inventory(furnace, INPUT).unwrap();
+        f.insert_item(input, item(0, 2)).unwrap();
+        run(&mut f, 1);
+        assert_eq!(craft(&mut f, 2), Err(Failure::Machine));
+        f.insert_item(base, item(1, 1)).unwrap();
+        craft(&mut f, 2).unwrap();
+        let spare = equipment_item(&f, 2);
+        f.insert_item(base, item(spare, 1)).unwrap();
+        place(&mut f, 2, 2);
+        craft(&mut f, 2).unwrap();
+        assert_eq!(f.get_item_amount(base, gear).unwrap(), 2);
     }
 
     #[test]
-    fn completed_line_waits_for_real_stock() {
+    fn recursive_cycle_and_surplus() {
+        use crate::addon::crafting::{Failure, craft};
+        let mut f = world(IVec2::ONE, |r| {
+            r.recipes[1].take = r.recipes[2].give.clone();
+        });
+        place(&mut f, 7, 0);
+        place(&mut f, 2, 1);
+        assert_eq!(craft(&mut f, 2), Err(Failure::Cycle));
+        let mut f = world(IVec2::ONE, |r| r.recipes[1].give[0].amount = 3);
+        let base = inventory::global(&f).unwrap();
+        place(&mut f, 7, 0);
+        place(&mut f, 2, 1);
+        f.insert_item(base, item(0, 2)).unwrap();
+        craft(&mut f, 2).unwrap();
+        assert_eq!(f.get_item_amount(base, 1).unwrap(), 1);
+    }
+
+    #[test]
+    fn instant_craft() {
+        use crate::addon::crafting::{Failure, craft, plan};
+        let mut f = world(IVec2::ONE, |_| {});
+        let base = inventory::global(&f).unwrap();
+        f.insert_item(base, item(0, 8)).unwrap();
+        assert_eq!(craft(&mut f, 2), Err(Failure::Machine));
+        place(&mut f, 7, 0);
+        place(&mut f, 2, 1);
+        assert_eq!(craft(&mut f, 4), Err(Failure::Score));
+        enable(&mut f, IVec2::X, false).unwrap();
+        assert_eq!(craft(&mut f, 2), Err(Failure::Machine));
+        enable(&mut f, IVec2::X, true).unwrap();
+        let v = f.get_inventory(base).unwrap().version;
+        let preview = plan(&f, 2);
+        assert_eq!(preview.score, 35);
+        assert_eq!(preview.consumed, vec![item(0, 4)]);
+        craft(&mut f, 2).unwrap();
+        assert_eq!(f.get_inventory(base).unwrap().version, v + 1);
+        assert_eq!(
+            f.get_item_amount(base, preview.produced[0].archetype_id)
+                .unwrap(),
+            1
+        );
+        craft(&mut f, 2).unwrap();
+        assert_eq!(craft(&mut f, 2), Err(Failure::Missing));
+        assert_eq!(f.get_inventory(base).unwrap().version, v + 2);
+    }
+    #[test]
+    fn completed_line_requires_real_stock() {
         let mut f = world(IVec2::ONE, |_| {});
         let base = crate::addon::inventory::global(&f).unwrap();
         let belt = equipment_item(&f, 1);
@@ -833,13 +906,19 @@ mod tests {
             place(&mut f, kind, x as i32);
         }
         link(&mut f, vec![IVec2::X, IVec2::X * 2]).unwrap();
-        assert!(order(&mut f, 4).is_err());
+        use crate::addon::crafting::{Failure, craft};
+        assert!(craft(&mut f, 4).is_err());
         link(&mut f, vec![IVec2::ZERO, IVec2::X]).unwrap();
-        order(&mut f, 4).unwrap();
+        assert_eq!(craft(&mut f, 1), Err(Failure::Auto));
+        enable(&mut f, IVec2::ZERO, false).unwrap();
+        assert_eq!(craft(&mut f, 1), Err(Failure::Missing));
+        enable(&mut f, IVec2::ZERO, true).unwrap();
+        assert_eq!(craft(&mut f, 4), Err(Failure::Missing));
         let miner = equipment_item(&f, 0);
         run(&mut f, 100);
         assert_eq!(f.get_item_amount(base, miner).unwrap(), 1);
         run(&mut f, 400);
+        craft(&mut f, 4).unwrap();
         assert_eq!(f.get_item_amount(base, miner).unwrap(), 2);
     }
 

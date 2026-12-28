@@ -18,7 +18,6 @@ var collected := {}
 var batch_time := 0.0
 
 func _ready():
-	Context.production.order_completed.connect(_on_delivery)
 	Context.inventory.item_collected.connect(_on_item_collected)
 	if package is Image:
 		package = ImageTexture.create_from_image(package)
@@ -36,9 +35,6 @@ func get_mouse_world_position() -> Vector2:
 
 func effect(action, pos, text = "", size = Vector2.ONE):
 	effects.append({"action":action, "pos":Vector2(pos), "size":Vector2(size), "text":text, "t":0.0})
-
-func _on_delivery(item_id: int, amount: int):
-	effect("notify", Context.player.get_position(), "納入完了 " + get_parent().names[item_id].title + " ×" + str(amount))
 
 func _on_item_collected(item_id: int, amount: int):
 	collected[item_id] = collected.get(item_id, 0) + amount

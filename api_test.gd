@@ -52,18 +52,18 @@ func run():
 	assert(not l.can_connect(path) and not l.connect_line(path).success)
 	assert(not l.remove_line(-1).success and l.get_line(-1) == null)
 	l.get_lines()
-	var prod := Context.production
-	assert(prod.get_snapshot() != null)
-	assert(prod.get_current_order() == null)
-	assert(not prod.cancel_order().success)
-	assert(not prod.start_order(-1).success)
+	assert(inv.get_global_stack_limit() == 64)
+	assert(e.get_all().is_empty())
+	var crafting := Context.crafting
+	assert(crafting.get_preview(-1) == null and not crafting.craft(-1).success)
+	var initial_version := inv.get_global_version()
 	for recipe in c.get_recipes():
 		assert(c.get_recipe(recipe.recipe_id) == recipe)
-		if prod.can_start_order(recipe.recipe_id):
-			assert(prod.start_order(recipe.recipe_id).success)
-			assert(prod.get_current_order().recipe_id == recipe.recipe_id)
-			assert(prod.cancel_order().success)
-			break
+		var preview := crafting.get_preview(recipe.recipe_id)
+		assert(preview.can_craft == crafting.can_craft(recipe.recipe_id))
+		if not preview.can_craft:
+			assert(crafting.craft(recipe.recipe_id).error_code == preview.error_code)
+	assert(inv.get_global_version() == initial_version)
 	assert(not l.has_signal("item_shipped"))
 	var pickups := []
 	inv.item_collected.connect(func(id, amount): pickups.append([id, amount]))
@@ -118,6 +118,25 @@ func run():
 	assert(pickups.size() == 1 and pickups[0][1] == 1)
 	var collected_id: int = pickups[0][0]
 	assert(inv.get_global_amount(collected_id) == before.get(collected_id, 0) + 1)
+	for y in range(-2, 2):
+		for x in range(-2, 2):
+			var center := Context.world.get_cell_center(Vector2i(x, y))
+			if center.distance_to(pos) < 2.0 and s.can_harvest(SelectionMode.TILE, center):
+				assert(s.harvest(SelectionMode.TILE, center).success)
+	for step in 5:
+		Context.process(0.1)
+	var crafted := false
+	for recipe in c.get_recipes():
+		if crafting.can_craft(recipe.recipe_id):
+			var output := recipe.outputs[0]
+			var amount := inv.get_global_amount(output.item_id)
+			var version := inv.get_global_version()
+			assert(crafting.craft(recipe.recipe_id).success)
+			assert(inv.get_global_amount(output.item_id) == amount + output.amount)
+			assert(inv.get_global_version() == version + 1)
+			crafted = true
+			break
+	assert(crafted)
 	Context.close()
 	assert(not p.exists())
 	assert(Context.open(root).success and p.spawn().success)

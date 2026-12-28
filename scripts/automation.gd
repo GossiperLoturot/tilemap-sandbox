@@ -17,10 +17,8 @@ var feedback = Label.new()
 var names: Dictionary
 var previews := {}
 var update_at := 0
-var current_order: Label
-var queue_label: Label
 var stock_labels := {}
-var production_rows := {}
+var terminal_rows := {}
 var selected_cell: Variant = null
 
 func _ready():
@@ -144,22 +142,17 @@ func _on_field_notice(text: String):
 func refresh():
 	if terminal.visible and tabs.current_tab in [1,2] and Time.get_ticks_msec() >= update_at:
 		update_at = Time.get_ticks_msec() + 250
-		var data = Context.production.get_snapshot()
-		if tabs.current_tab == 1 and is_instance_valid(current_order):
-			queue_label.text = data.queue
-			current_order.text = "  注文 %d    %s" % [data.order_count,data.message]
-			for recipe in data.recipes:
-				if production_rows.has(recipe.recipe_id):
-					var button = production_rows[recipe.recipe_id]
-					button.disabled = not recipe.can_start
-					button.text = recipe.label
+		if tabs.current_tab == 1:
+			for recipe in Context.catalog.get_recipes():
+				if terminal_rows.has(recipe.recipe_id):
+					update_craft_button(terminal_rows[recipe.recipe_id], recipe)
 		if tabs.current_tab == 2:
 			for edge in Context.logistics.get_lines():
-				if production_rows.has(edge.line_id):
-					production_rows[edge.line_id].text = edge_text(edge)
-			for node in data.equipment:
-				if production_rows.has(node.cell):
-					production_rows[node.cell].text = node_text(node)
+				if terminal_rows.has(edge.line_id):
+					terminal_rows[edge.line_id].text = edge_text(edge)
+			for node in Context.equipment.get_all():
+				if terminal_rows.has(node.cell):
+					terminal_rows[node.cell].text = node_text(node)
 	var version := Context.inventory.get_global_version()
 	if version != inventory_version:
 		inventory_version = version
@@ -219,7 +212,7 @@ func make_terminal():
 	action(head,"更新",fill_terminal)
 	action(head,"閉じる  Esc",terminal.hide)
 	body.add_child(tabs)
-	for title in ["インベントリ","製造","生産管理"]:
+	for title in ["インベントリ","クラフト","生産管理"]:
 		tabs.add_tab(title)
 	tabs.tab_changed.connect(func(_i): fill_terminal())
 	var scroll = ScrollContainer.new()
@@ -255,40 +248,59 @@ func node_text(node):
 	return "  %s   %s   %s" % [catalog[node.block_type_id].title,node.cell,node.status]
 
 func fill_terminal():
-	production_rows.clear()
+	terminal_rows.clear()
 	stock_labels.clear()
 	for child in rows.get_children():
 		rows.remove_child(child)
 		child.queue_free()
-	var data = Context.production.get_snapshot()
 	var stock = amounts(Context.inventory.get_global_items())
 	match tabs.current_tab:
 		0:
-			row("品目ごとの上限  %d" % data.stack_limit)
+			row("品目ごとの上限  %d" % Context.inventory.get_global_stack_limit())
 			for k in names:
 				stock_labels[k] = row("%s   ×%d" % [names[k].title,stock.get(k,0)]).get_child(0)
 		1:
-			var line = row("注文 %d    %s" % [data.order_count,data.message])
-			current_order = line.get_child(0)
-			queue_label = label(rows,data.queue)
-			queue_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			if data.order_count:
-				action(line,"先頭を取消",request.bind(-1))
-			for recipe in data.recipes:
-				var b = action(rows,recipe.label,request.bind(recipe.recipe_id))
-				production_rows[recipe.recipe_id] = b
-				b.disabled = not recipe.can_start
+			for recipe in Context.catalog.get_recipes():
+				var b = action(rows, "", craft.bind(recipe.recipe_id))
+				terminal_rows[recipe.recipe_id] = b
 				b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+				update_craft_button(b, recipe)
 		2:
-			for node in data.equipment:
-				production_rows[node.cell] = row(node_text(node)).get_child(0)
+			for node in Context.equipment.get_all():
+				terminal_rows[node.cell] = row(node_text(node)).get_child(0)
 			for edge in Context.logistics.get_lines():
 				var line = row(edge_text(edge))
-				production_rows[edge.line_id] = line.get_child(0)
+				terminal_rows[edge.line_id] = line.get_child(0)
 				action(line,"撤去",disconnect_line.bind(edge.line_id))
 
 func disconnect_line(id):
 	done(Context.logistics.remove_line(id),"配管を回収しました")
 
-func request(id):
-	done(Context.production.cancel_order() if id < 0 else Context.production.start_order(id),"注文を取り消しました" if id < 0 else "製造を発注しました")
+func stack_text(stacks):
+	var parts := PackedStringArray()
+	for stack in stacks:
+		parts.append("%s ×%d" % [names[stack.item_id].title, stack.amount])
+	return "、".join(parts)
+
+func update_craft_button(button: Button, recipe: RecipeInfo):
+	var preview := Context.crafting.get_preview(recipe.recipe_id)
+	var machines := PackedStringArray()
+	for machine_id in preview.required_machines:
+		machines.append(catalog[machine_id].title)
+	var inputs = preview.required_items if not preview.required_items.is_empty() else recipe.inputs
+	var lines := PackedStringArray([stack_text(recipe.outputs), "材料  " + stack_text(inputs)])
+	if not machines.is_empty():
+		lines.append("設備  " + "、".join(machines))
+	if preview.can_craft or preview.error_code == ErrorCode.CRAFT_SCORE_EXCEEDED:
+		lines.append("スコア  %d / %d" % [preview.score, preview.score_limit])
+	if not preview.can_craft:
+		lines.append(preview.message)
+	button.disabled = not preview.can_craft
+	button.text = "\n".join(lines)
+
+func craft(id):
+	var result := Context.crafting.craft(id)
+	if result.success:
+		var outputs := Context.catalog.get_recipe(id).outputs
+		field.effect("notify", Context.player.get_position(), "クラフト完了 " + stack_text(outputs))
+	done(result, "クラフトしました")

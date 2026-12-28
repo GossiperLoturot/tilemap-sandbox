@@ -1,3 +1,4 @@
+pub(crate) mod crafting;
 mod animal;
 pub(crate) mod automation;
 mod breakable;
@@ -22,7 +23,6 @@ pub use selection::*;
 #[derive(Debug, PartialEq)]
 pub(crate) enum CommandError {
     MissingItems(&'static str),
-    Full(&'static str),
     NotFound(&'static str),
     Rejected(&'static str),
 }

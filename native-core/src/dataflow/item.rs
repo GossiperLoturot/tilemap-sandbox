@@ -280,6 +280,32 @@ impl ItemStorage {
         Ok(())
     }
 
+    fn exchanged(&self, id: InventoryId, consumed: &[ItemStack], produced: &[ItemStack]) -> Result<Inventory, ItemError> {
+        let mut next = self.get_inventory(id)?.clone();
+        let limits = self.get_inventory_archetype(next.archetype_id)?;
+        for stack in consumed {
+            next.remove(stack)?;
+        }
+        for stack in produced {
+            let item = self.item_archetypes.get(stack.archetype_id as usize).ok_or(ItemError::ItemInvalidId)?;
+            next.insert(limits, item, stack)?;
+        }
+        Ok(next)
+    }
+
+    pub fn can_exchange(&self, id: InventoryId, consumed: &[ItemStack], produced: &[ItemStack]) -> bool {
+        self.exchanged(id, consumed, produced).is_ok()
+    }
+
+    /// Commit the complete exchange with a single version change.
+    pub fn exchange(&mut self, id: InventoryId, consumed: &[ItemStack], produced: &[ItemStack]) -> Result<(), ItemError> {
+        let mut next = self.exchanged(id, consumed, produced)?;
+        next.version = next.version.wrapping_add(1);
+        let address = self.id_index[id as usize] as usize;
+        self.inventories[address] = next;
+        Ok(())
+    }
+
     /// Move the full amount or leave both inventories and their versions unchanged.
     pub fn transfer(&mut self, source: InventoryId, destination: InventoryId, item: ItemStack) -> Result<(), ItemError> {
         let item_archetype = self.item_archetypes.get(item.archetype_id as usize).ok_or(ItemError::ItemInvalidId)?;
@@ -371,6 +397,20 @@ mod tests {
         let a = storage.insert_inventories(InventoryOwner::Entity(1), &[0]).unwrap()[0];
         let b = storage.insert_inventories(InventoryOwner::Block(1), &[1]).unwrap()[0];
         (storage, a, b)
+    }
+
+    #[test]
+    fn exchange_is_atomic_and_reuses_freed_space() {
+        let (mut storage, _, id) = setup();
+        storage.insert(id, item(0, 5)).unwrap();
+        let consumed = [item(0, 5)];
+        assert!(!storage.can_exchange(id, &consumed, &[item(1, 6)]));
+        assert!(storage.exchange(id, &consumed, &[item(1, 1), item(2, 1)]).is_err());
+        assert_eq!(storage.get_inventory(id).unwrap().stacks, consumed);
+        assert_eq!(storage.get_inventory(id).unwrap().version, 1);
+        storage.exchange(id, &consumed, &[item(1, 5)]).unwrap();
+        assert_eq!(storage.get_inventory(id).unwrap().stacks, [item(1, 5)]);
+        assert_eq!(storage.get_inventory(id).unwrap().version, 2);
     }
 
     #[test]

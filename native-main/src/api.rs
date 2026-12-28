@@ -1,5 +1,5 @@
 use crate::{
-    addon::{self, PlayerSystem, automation as a},
+    addon::{self, PlayerSystem, automation as a, crafting},
     types::*,
 };
 use core::dataflow::Dataflow;
@@ -44,14 +44,6 @@ fn val<T: FromGodot + Default>(d: &VarDictionary, k: &str) -> T {
     d.get(k).and_then(|v| v.try_to().ok()).unwrap_or_default()
 }
 
-fn rows(d: &VarDictionary, k: &str) -> impl Iterator<Item = VarDictionary> {
-    val::<VarArray>(d, k)
-        .iter_shared()
-        .map(|v| v.to())
-        .collect::<Vec<_>>()
-        .into_iter()
-}
-
 impl Game {
     fn new(context: core::Context) -> Self {
         let f = &context.dataflow;
@@ -91,7 +83,7 @@ impl Game {
                 )
             })
             .collect();
-        let recipes = a::recipes(f)
+        let recipes = crafting::recipes(f)
             .into_iter()
             .map(|v| {
                 let id = v.bind().recipe_id;
@@ -154,20 +146,18 @@ fn equipment(f: &Dataflow, p: Vector2i) -> Option<Gd<EquipmentInfo>> {
     ))
 }
 
-fn snapshot(f: &Dataflow) -> Gd<ProductionSnapshot> {
-    let d = a::snapshot(f);
-    ProductionSnapshot::make(
-        rows(&d, "recipes")
-            .map(|x| RecipePreview::make(val(&x, "id"), val(&x, "label"), val(&x, "ok")))
-            .collect(),
-        rows(&d, "nodes")
-            .map(|x| EquipmentState::make(val(&x, "pos"), val(&x, "kind"), val(&x, "status")))
-            .collect(),
-        val(&d, "message"),
-        val(&d, "orders"),
-        val(&d, "queue"),
-        val(&d, "limit"),
-    )
+fn craft_error(error: crafting::Failure) -> (i64, &'static str) {
+    use crafting::Failure::*;
+    match error {
+        Invalid => (ErrorCode::INVALID_ARGUMENT, "無効なレシピ"),
+        Machine => (ErrorCode::MACHINE_UNAVAILABLE, "必要設備に空きがありません"),
+        Missing => (ErrorCode::INSUFFICIENT_ITEMS, "材料不足"),
+        Score => (ErrorCode::CRAFT_SCORE_EXCEEDED, "スコア上限超過"),
+        Auto => (ErrorCode::AUTO_SUPPLIED, "自動納入対象"),
+        Cycle => (ErrorCode::CYCLIC_RECIPE, "循環または工程過多"),
+        Full => (ErrorCode::INVENTORY_FULL, "共有在庫に空きがありません"),
+        Overflow => (ErrorCode::INVALID_ARGUMENT, "生成数量の上限超過"),
+    }
 }
 
 fn fail(code: i64, msg: &str) -> Gd<ActionResult> {
@@ -190,7 +180,6 @@ fn reason(e: addon::CommandError, default: i64) -> (i64, &'static str) {
     use addon::CommandError::*;
     match e {
         MissingItems(m) => (ErrorCode::INSUFFICIENT_ITEMS, m),
-        Full(m) => (ErrorCode::INVENTORY_FULL, m),
         NotFound(m) => (ErrorCode::NOT_FOUND, m),
         Rejected(m) => (default, m),
     }
@@ -245,7 +234,7 @@ pub struct Context {
     #[var(no_set)]
     logistics: Gd<LogisticsAPI>,
     #[var(no_set)]
-    production: Gd<ProductionAPI>,
+    crafting: Gd<CraftingAPI>,
     #[var(no_set)]
     renderer: Gd<RendererAPI>,
 }
@@ -284,7 +273,7 @@ impl IObject for Context {
                 base,
                 state: Rc::downgrade(&state),
             }),
-            production: Gd::from_init_fn(|base| ProductionAPI {
+            crafting: Gd::from_init_fn(|base| CraftingAPI {
                 base,
                 state: Rc::downgrade(&state),
             }),
@@ -392,20 +381,12 @@ impl Context {
             return;
         }
 
-        let deliveries = a::drain_deliveries(&context.dataflow);
         let collected = addon::inventory::drain_events(&context.dataflow);
         let v = version(&context.dataflow);
         let old = std::mem::replace(&mut g.version, v);
         drop(state);
         if old != v {
             notify(&self.inventory, "global_changed", &[v.to_variant()]);
-        }
-        for x in deliveries {
-            notify(
-                &self.production,
-                "order_completed",
-                &[x.archetype_id.to_variant(), x.amount.to_variant()],
-            )
         }
         for x in collected {
             notify(
@@ -563,6 +544,15 @@ pub struct InventoryAPI {
 
 #[godot_api]
 impl InventoryAPI {
+    #[func]
+    fn get_global_stack_limit(&self) -> i64 {
+        session!(self, game, 0);
+        let f = &game.context.dataflow;
+        addon::inventory::global(f)
+            .and_then(|id| f.get_inventory(id).ok())
+            .and_then(|x| f.get_inventory_archetype(x.archetype_id).ok())
+            .map_or(0, |x| x.max_stack.into())
+    }
     #[signal]
     fn global_changed(version: i64);
 
@@ -701,6 +691,17 @@ pub struct EquipmentAPI {
 #[godot_api]
 impl EquipmentAPI {
     #[func]
+    fn get_all(&self) -> Array<Gd<EquipmentState>> {
+        session!(self, game, Default::default());
+        let f = &game.context.dataflow;
+        a::equipment_states(f)
+            .into_iter()
+            .map(|(p, kind, status)| {
+                EquipmentState::make(Vector2i::new(p.x, p.y), kind.into(), status.into())
+            })
+            .collect()
+    }
+    #[func]
     fn exists_at(&self, cell: Vector2i) -> bool {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
@@ -810,55 +811,52 @@ impl LogisticsAPI {
 
 #[derive(GodotClass)]
 #[class(no_init)]
-pub struct ProductionAPI {
+pub struct CraftingAPI {
     base: Base<RefCounted>,
     state: Weak<Shared>,
 }
 
 #[godot_api]
-impl ProductionAPI {
-    #[signal]
-    fn order_completed(item_id: i64, amount: i64);
-
+impl CraftingAPI {
     #[func]
-    fn get_snapshot(&self) -> Option<Gd<ProductionSnapshot>> {
-        session!(self, game, Default::default());
-        let f = &mut game.context.dataflow;
-        Some(snapshot(f))
+    fn can_craft(&self, recipe_id: i64) -> bool {
+        session!(self, game, false);
+        game.recipes.contains_key(&recipe_id)
+            && crafting::plan(&game.context.dataflow, recipe_id as usize)
+                .error
+                .is_none()
     }
-
     #[func]
-    fn get_current_order(&self) -> Option<Gd<OrderInfo>> {
-        session!(self, game, Default::default());
-        let f = &mut game.context.dataflow;
-        a::current(f)
-    }
-
-    #[func]
-    fn can_start_order(&self, recipe_id: i64) -> bool {
-        session!(self, game, Default::default());
-        let f = &mut game.context.dataflow;
-        game.recipes.contains_key(&recipe_id) && a::can_order(f, recipe_id as i32)
-    }
-
-    #[func]
-    fn start_order(&self, recipe_id: i64) -> Gd<ActionResult> {
+    fn craft(&self, recipe_id: i64) -> Gd<ActionResult> {
         session!(self, game, closed());
-        let f = &mut game.context.dataflow;
         if !game.recipes.contains_key(&recipe_id) {
             return invalid();
         }
-        action(a::order(f, recipe_id as i32), ErrorCode::INVALID_OPERATION)
-    }
-
-    #[func]
-    fn cancel_order(&self) -> Gd<ActionResult> {
-        session!(self, game, closed());
-        let f = &mut game.context.dataflow;
-        if a::current(f).is_none() {
-            return fail(ErrorCode::NOT_FOUND, "注文なし");
+        match crafting::craft(&mut game.context.dataflow, recipe_id as usize) {
+            Ok(()) => ok(),
+            Err(e) => {
+                let (code, msg) = craft_error(e);
+                fail(code, msg)
+            }
         }
-        action(a::order(f, -1), ErrorCode::INVALID_OPERATION)
+    }
+    #[func]
+    fn get_preview(&self, recipe_id: i64) -> Option<Gd<CraftPreview>> {
+        session!(self, game, None);
+        game.recipes.get(&recipe_id)?;
+        let p = crafting::plan(&game.context.dataflow, recipe_id as usize);
+        let (code, msg) = p.error.map_or((ErrorCode::OK, ""), craft_error);
+        Some(CraftPreview::make(
+            recipe_id,
+            p.error.is_none(),
+            code,
+            msg.into(),
+            p.score as i64,
+            p.limit.into(),
+            stacks(&p.consumed),
+            p.machines.into_iter().map(i32::from).collect(),
+            stacks(&p.produced),
+        ))
     }
 }
 

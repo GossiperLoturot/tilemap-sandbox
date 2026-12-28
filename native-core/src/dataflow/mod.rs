@@ -425,6 +425,15 @@ impl Dataflow {
     }
 
     #[inline]
+    pub fn can_exchange_items(&self, id: InventoryId, consumed: &[ItemStack], produced: &[ItemStack]) -> bool {
+        self.item_storage.can_exchange(id, consumed, produced)
+    }
+
+    pub fn exchange_items(&mut self, id: InventoryId, consumed: &[ItemStack], produced: &[ItemStack]) -> Result<(), DataflowError> {
+        self.item_storage.exchange(id, consumed, produced)?;
+        Ok(())
+    }
+
     pub fn transfer_item(&mut self, source: InventoryId, destination: InventoryId, item: ItemStack) -> Result<(), DataflowError> {
         self.item_storage.transfer(source, destination, item)?;
         Ok(())

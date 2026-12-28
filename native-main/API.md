@@ -18,7 +18,7 @@ if not result.success:
 - 操作結果は success、error_code、message を持つ。失敗理由の表示には message を使用する。移動は在庫と容量の範囲で部分成功し、transferred_amount が実移動量となる。ライン ID は成功時のみ有効。
 - ワールドを開くと共有在庫 Global[0] が作成される。初期アイテムは一度だけ登録され、プレイヤーの有無にかかわらず参照できる。設備との入出庫や製造もこの在庫を使用する。
 - ワールド座標からセルへの変換は floor。cell_to_world はセルの最小座標。接続経路は直交するセル列、表示経路は各セルの中心を通る。
-- start_order はキューへ追加する。get_current_order と cancel_order の対象は先頭注文。工程未確定時の current_step_recipe_id は -1。remaining_ticks は現在の工程の残り時間。
+- クラフトは同期処理。成功時は共有在庫をその場で更新し、バージョンを1回進める。失敗時は在庫もバージョンも変化しない。
 - シグナルは状態更新後に通知する。在庫変更は process ごとにバージョンの差分をまとめて通知する。
 - 個別の型は読み取り専用。配列やマップは呼び出し側で書き換えない。
 
@@ -72,6 +72,7 @@ get_recipes() -> Array[RecipeInfo]
 ```gdscript
 signal global_changed(version: int)
 signal item_collected(item_id: int, amount: int)
+get_global_stack_limit() -> int
 get_global_items() -> Array[ItemStack]
 get_global_version() -> int
 get_global_amount(item_id: int) -> int
@@ -90,6 +91,7 @@ harvest(mode: int, world_position: Vector2) -> ActionResult
 ### Context.equipment (EquipmentAPI)
 
 ```gdscript
+get_all() -> Array[EquipmentState]
 exists_at(cell: Vector2i) -> bool
 get_info(cell: Vector2i) -> EquipmentInfo
 can_place(block_type_id: int, cell: Vector2i) -> bool
@@ -108,15 +110,16 @@ get_line(line_id: int) -> LineInfo
 get_lines() -> Array[LineInfo]
 ```
 
-### Context.production (ProductionAPI)
+### Context.crafting (CraftingAPI)
+
+共有在庫を優先し、不足した中間素材をレシピの登録順で再帰的に作る。必要な設備は稼働許可済みで加工や排出待ちがないこと。1台を複数工程で使える。設備が必要な工程のスコアは半分に切り上げ、全工程の合計を上限と比較する。ticks は設備の自動加工にのみ使用する。
+
+自動納入経路が稼働している完成品は手動クラフト不可。自動納入対象の材料が足りない場合は即座に失敗する。失敗時のプレビューは確定済みの情報のみを含む。無効な ID や未初期化時の get_preview は null。成功時の required_items と outputs は実際の在庫の純減・純増を示す。
 
 ```gdscript
-signal order_completed(item_id: int, amount: int)
-get_snapshot() -> ProductionSnapshot
-get_current_order() -> OrderInfo
-can_start_order(recipe_id: int) -> bool
-start_order(recipe_id: int) -> ActionResult
-cancel_order() -> ActionResult
+can_craft(recipe_id: int) -> bool
+craft(recipe_id: int) -> ActionResult
+get_preview(recipe_id: int) -> CraftPreview
 ```
 
 ### Context.renderer (RendererAPI)
@@ -137,15 +140,13 @@ TransferResult  success: bool, error_code: int, message: String, transferred_amo
 LineResult  success: bool, error_code: int, message: String, line_id: int
 ItemInfo  item_id: int, title: String, image: String, description: String
 BlockInfo  block_type_id: int, item_id: int, title: String, footprint: Vector2i, role: String, belt: bool, input: bool, output: bool
-RecipeInfo  recipe_id: int, inputs: Array[ItemStack], outputs: Array[ItemStack], ticks: int, machine: int
+RecipeInfo  recipe_id: int, inputs: Array[ItemStack], outputs: Array[ItemStack], ticks: int, machine: int, craft_score: int
 ItemStack  item_id: int, amount: int
 SelectionInfo  title: String, rect: Rect2, harvestable: bool
 EquipmentInfo  block_type_id: int, cell: Vector2i, enabled: bool, status: String, elapsed: int, ticks: int, slots: Dictionary
 LineInfo  line_id: int, path: PackedVector2Array, progress: float, blocked: bool
-RecipePreview  recipe_id: int, label: String, can_start: bool
+CraftPreview  recipe_id: int, can_craft: bool, error_code: int, message: String, score: int, score_limit: int, required_items: Array[ItemStack], required_machines: PackedInt32Array, outputs: Array[ItemStack]
 EquipmentState  cell: Vector2i, block_type_id: int, status: String
-ProductionSnapshot  recipes: Array[RecipePreview], equipment: Array[EquipmentState], message: String, order_count: int, queue: String, stack_limit: int
-OrderInfo  recipe_id: int, active: bool, current_step_recipe_id: int, remaining_ticks: int, remaining_steps: int
 ```
 
 ## 定数
@@ -164,6 +165,10 @@ OrderInfo  recipe_id: int, active: bool, current_step_recipe_id: int, remaining_
 - `INVALID_OPERATION = 9`
 - `CONTENT_ERROR = 10`
 - `INTERNAL_ERROR = 11`
+- `MACHINE_UNAVAILABLE = 12`
+- `CRAFT_SCORE_EXCEEDED = 13`
+- `AUTO_SUPPLIED = 14`
+- `CYCLIC_RECIPE = 15`
 
 ### SelectionMode
 
