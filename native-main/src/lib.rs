@@ -1,8 +1,9 @@
 use godot::prelude::*;
 
 mod addon;
-mod context;
+mod api;
 mod panic_hook;
+mod types;
 
 struct Extension;
 
@@ -13,7 +14,7 @@ unsafe impl ExtensionLibrary for Extension {
             let mut engine = godot::classes::Engine::singleton();
 
             // Register the Context singleton
-            engine.register_singleton("Context", &context::Context::new_alloc())
+            engine.register_singleton("Context", &api::Context::new_alloc())
         }
     }
 

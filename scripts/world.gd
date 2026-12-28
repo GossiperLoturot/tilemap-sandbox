@@ -12,10 +12,10 @@ const SHADOW_SHADER = preload("res://shaders/field_shadow.gdshader")
 
 
 func _enter_tree() -> void:
-	_open_error = Context.open(get_viewport())
+	_open_error = Context.open(get_viewport()).message
 	if _open_error.is_empty():
-		Context.spawn_player()
-	else:
+		_open_error = Context.player.spawn().message
+	if not _open_error.is_empty():
 		process_mode = Node.PROCESS_MODE_DISABLED
 
 
@@ -40,8 +40,8 @@ func _return_to_title() -> void:
 
 func _process(delta: float) -> void:
 	Context.process(delta)
-	Context.generate_field(_gen_rect)
-	Context.draw_field(_view_rect)
+	Context.world.generate(_gen_rect)
+	Context.renderer.draw(_view_rect)
 
 
 func _exit_tree() -> void:

@@ -8,7 +8,7 @@ use native_core::{Rect2, Vec2, dataflow::*};
 
 pub(super) enum Target {
     Tile(TileId, TileHarvest),
-    Block(BlockId, Option<Item>),
+    Block(BlockId, Option<ItemStack>),
     View,
 }
 
@@ -22,8 +22,9 @@ pub struct SelectionSystem;
 impl SelectionSystem {
     pub(super) fn select(flow: &Dataflow, mode: i32, position: Vec2) -> Option<Selection> {
         let coord = position.floor().as_ivec2();
-        match mode {
-            1 => {
+        use crate::types::SelectionMode;
+        match i64::from(mode) {
+            SelectionMode::TILE => {
                 let id = *flow.find_tile_with_point(coord)?;
                 let t = flow.get_tile(id).ok()?;
                 let archetype = flow.get_tile_archetype(t.archetype_id).ok()?;
@@ -40,7 +41,7 @@ impl SelectionSystem {
                     target,
                 })
             }
-            2 => {
+            SelectionMode::BLOCK => {
                 let id = *flow
                     .find_block_with_point(coord)
                     .or_else(|| flow.find_block_with_hint_point(position).min())?;
@@ -59,7 +60,7 @@ impl SelectionSystem {
                     target,
                 })
             }
-            3 => {
+            SelectionMode::ENTITY => {
                 let drops = flow.find_resources::<ItemEntityResource>().ok()?;
                 let drops = drops.borrow().ok()?;
                 let particles = flow.find_resources::<ParticleResource>().ok()?;

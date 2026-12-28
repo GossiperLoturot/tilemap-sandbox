@@ -1,17 +1,20 @@
-use super::{ItemEntitySystem, PlayerSystem, inventory};
+#[cfg(test)]
+use super::PlayerSystem;
+use super::{ItemEntitySystem, inventory};
 use ahash::AHashMap;
 use godot::prelude::{VarDictionary, Vector2i, vdict};
 use native_core::dataflow::{
-    Block, BlockId, Dataflow, DataflowError, EventHandler, Inventory, InventoryId, InventoryOwner, Item, ItemChange,
-    ItemError, Resource,
+    Block, BlockId, Dataflow, DataflowError, EventHandler, InventoryId, InventoryOwner, ItemStack,
+    Resource,
 };
 use native_core::{IVec2, Vec2};
 
-const INPUT: u16 = 0;
-const PROCESSING: u16 = 1;
-const OUTPUT: u16 = 2;
+const INPUT: u16 = crate::types::InventorySlot::INPUT as u16;
+const PROCESSING: u16 = crate::types::InventorySlot::PROCESSING as u16;
+const OUTPUT: u16 = crate::types::InventorySlot::OUTPUT as u16;
 
-type Outcome = Result<(), &'static str>;
+use super::CommandError;
+type Outcome = Result<(), CommandError>;
 
 mod industry;
 pub(crate) use industry::*;
@@ -20,11 +23,12 @@ pub(super) struct ProcessInfo {
     pub(super) score: u32,
     pub(super) machine: Option<u16>,
     pub(super) ticks: u32,
-    pub(super) take: Vec<Item>,
-    pub(super) give: Vec<Item>,
+    pub(super) take: Vec<ItemStack>,
+    pub(super) give: Vec<ItemStack>,
 }
 
 pub(super) struct AutomationInfo {
+    pub(super) inventory_archetype_id: u16,
     pub(super) role: String,
     pub(super) belt: bool,
     pub(super) item_id: u16,
@@ -37,6 +41,20 @@ pub(super) struct AutomationInfo {
 }
 
 impl AutomationInfo {
+    // UI roles are stable even for machines with only an output inventory.
+    fn inventory_roles(&self) -> &'static [u16] {
+        match &self.process {
+            None => &[INPUT],
+            Some(recipe) if recipe.take.is_empty() => &[OUTPUT],
+            Some(_) => &[INPUT, PROCESSING, OUTPUT],
+        }
+    }
+
+    fn inventory(&self, flow: &Dataflow, id: BlockId, role: u16) -> Option<InventoryId> {
+        let slot = self.inventory_roles().iter().position(|&r| r == role)?;
+        flow.get_block_inventory(id, slot as u16)
+    }
+
     fn accepts_item(&self, item_id: u16) -> bool {
         self.process
             .as_ref()
@@ -44,13 +62,17 @@ impl AutomationInfo {
     }
 
     pub(super) fn is_valid(&self, size: IVec2) -> bool {
-        if self.belt && (size != IVec2::ONE || !self.input || !self.output || self.process.is_some()) {
+        if self.belt
+            && (size != IVec2::ONE || !self.input || !self.output || self.process.is_some())
+        {
             return false;
         }
         if self.rate == 0 || self.max_stack == 0 || self.max_variety == 0 {
             return false;
         }
-        let Some(recipe) = &self.process else { return true };
+        let Some(recipe) = &self.process else {
+            return true;
+        };
         recipe.take.len() + recipe.give.len() <= self.max_variety as usize
             && recipe
                 .take
@@ -65,25 +87,18 @@ impl AutomationInfo {
 #[derive(Default)]
 struct AutomationState {
     last_sent: i64,
-    level: u32,
-    filter: Option<u16>,
-    reserve: u32,
     elapsed: u32,
     stop_requested: bool,
-    dismantling: bool,
 }
 
 pub(super) struct AutomationResource {
     pub(super) craft_limit: u32,
-    pub(super) warehouse_capacity: u32,
-    pub(super) storage_capacity: u32,
     pub(super) ticks_per_cell: u32,
     pub(super) catalog: Vec<(u16, String)>,
     pub(super) definitions: AHashMap<u16, AutomationInfo>,
     states: AHashMap<BlockId, AutomationState>,
     item_priorities: Vec<usize>,
     recipes: Vec<ProcessInfo>,
-    carry: Vec<u32>,
     net: Industry,
 }
 
@@ -95,18 +110,14 @@ impl AutomationResource {
         definitions: AHashMap<u16, AutomationInfo>,
         item_priorities: Vec<usize>,
         recipes: Vec<ProcessInfo>,
-        carry: Vec<u32>,
     ) -> Self {
         Self {
             craft_limit: 100,
-            warehouse_capacity: 128,
-            storage_capacity: 64,
             ticks_per_cell: 4,
             catalog,
             definitions,
             item_priorities,
             recipes,
-            carry,
             net: Industry::default(),
             states: AHashMap::new(),
         }
@@ -122,26 +133,13 @@ impl EventHandler<BlockId> for AutomationEventHandler {
         let cell = flow.find_resources::<AutomationResource>().unwrap();
         let mut resource = cell.borrow_mut().unwrap();
         let info = &resource.definitions[&flow.get_block(id).unwrap().archetype_id];
-        let slots: &[u16] = match &info.process {
-            None => &[INPUT],
-            Some(recipe) if recipe.take.is_empty() => &[OUTPUT],
-            Some(_) => &[INPUT, PROCESSING, OUTPUT],
-        };
-        for &slot in slots {
-            flow.insert_inventory(Inventory {
-                owner: InventoryOwner::Block(id, slot),
-                max_variety: info.max_variety,
-                max_stack: info.max_stack,
-            })
-            .unwrap();
-        }
+        let ids = [info.inventory_archetype_id; 3];
+        flow.insert_inventories(
+            InventoryOwner::Block(id),
+            &ids[..info.inventory_roles().len()],
+        )
+        .unwrap();
         resource.states.insert(id, AutomationState::default());
-    }
-
-    fn can_remove(&self, flow: &Dataflow, id: BlockId) -> bool {
-        let cell = flow.find_resources::<AutomationResource>().unwrap();
-        let Ok(resource) = cell.borrow() else { return false };
-        resource.states.get(&id).is_some_and(|state| state.dismantling)
     }
 
     fn on_remove(&self, flow: &mut Dataflow, id: BlockId) {
@@ -174,20 +172,33 @@ pub(crate) fn can_place(flow: &Dataflow, kind: u16, coord: IVec2) -> bool {
     placement_item(flow, kind, coord).is_ok()
 }
 
-fn placement_item(flow: &Dataflow, kind: u16, coord: IVec2) -> Result<(InventoryId, Item), &'static str> {
-    let block = flow.get_block_archetype(kind).map_err(|_| "設備ではありません")?;
+fn placement_item(
+    flow: &Dataflow,
+    kind: u16,
+    coord: IVec2,
+) -> Result<(InventoryId, ItemStack), CommandError> {
+    let block = flow
+        .get_block_archetype(kind)
+        .map_err(|_| "設備ではありません")?;
     let cell = flow
         .find_resources::<AutomationResource>()
         .map_err(|_| "設備ではありません")?;
     let resource = cell.borrow().map_err(|_| "設備ではありません")?;
-    let info = resource.definitions.get(&kind).ok_or("設備ではありません")?;
+    let info = resource
+        .definitions
+        .get(&kind)
+        .ok_or("設備ではありません")?;
     if info.belt {
-        return Err("配管の両端を選択してください");
+        return Err("配管の両端を選択してください".into());
     }
-    if matches!(info.role.as_str(), "inlet" | "outlet" | "storage") && !connected(flow, &resource, coord, None) {
-        return Err("倉庫に接続してください");
+    if matches!(info.role.as_str(), "inlet" | "storage") && !connected(flow, &resource, coord, None)
+    {
+        return Err("倉庫に接続してください".into());
     }
-    if flow.find_block_with_rect(block.rect(coord)).next().is_some()
+    if flow
+        .find_block_with_rect(block.rect(coord))
+        .next()
+        .is_some()
         || block.collision_rect(coord).is_some_and(|area| {
             flow.find_entity_with_collision_rect(area).any(|id| {
                 flow.get_entity(*id)
@@ -197,19 +208,21 @@ fn placement_item(flow: &Dataflow, kind: u16, coord: IVec2) -> Result<(Inventory
                             .ok()?
                             .collision_rect(entity.coord)
                     })
-                    .is_some_and(|body| area.min.cmplt(body.max).all() && body.min.cmplt(area.max).all())
+                    .is_some_and(|body| {
+                        area.min.cmplt(body.max).all() && body.min.cmplt(area.max).all()
+                    })
             })
         })
     {
-        return Err("ここには配置できません");
+        return Err("ここには配置できません".into());
     }
-    let bag = flow.base().ok_or("プレイヤーがいません")?;
+    let bag = crate::addon::inventory::global(flow).ok_or("共有在庫がありません")?;
     if flow.get_item_amount(bag, info.item_id).unwrap_or(0) == 0 {
-        return Err("設備を所持していません");
+        return Err(CommandError::MissingItems("設備を所持していません"));
     }
     Ok((
         bag,
-        Item {
+        ItemStack {
             archetype_id: info.item_id,
             amount: 1,
         },
@@ -218,7 +231,8 @@ fn placement_item(flow: &Dataflow, kind: u16, coord: IVec2) -> Result<(Inventory
 
 pub(crate) fn place(flow: &mut Dataflow, kind: u16, coord: IVec2) -> Outcome {
     let (bag, item) = placement_item(flow, kind, coord)?;
-    flow.remove_item(bag, item).map_err(|_| "設備を所持していません")?;
+    flow.remove_item(bag, item)
+        .map_err(|_| "設備を所持していません")?;
     let Ok(_) = flow.insert_block(Block {
         coord,
         archetype_id: kind,
@@ -226,16 +240,15 @@ pub(crate) fn place(flow: &mut Dataflow, kind: u16, coord: IVec2) -> Outcome {
     }) else {
         flow.insert_item(bag, item)
             .expect("restore equipment after failed placement");
-        return Err("配置できません");
+        return Err("配置できません".into());
     };
-    let cell = flow.find_resources::<AutomationResource>().unwrap();
-    let r = cell.borrow().unwrap();
-    flow.resize_base(limit(flow, &r, None)).unwrap();
     Ok(())
 }
 
 pub(crate) fn find_equipment(flow: &Dataflow, coord: IVec2) -> Result<BlockId, &'static str> {
-    let id = *flow.find_block_with_point(coord).ok_or("設備がありません")?;
+    let id = *flow
+        .find_block_with_point(coord)
+        .ok_or("設備がありません")?;
     flow.find_resources::<AutomationResource>()
         .unwrap()
         .borrow()
@@ -247,7 +260,7 @@ pub(crate) fn find_equipment(flow: &Dataflow, coord: IVec2) -> Result<BlockId, &
 }
 
 pub(crate) fn remove(flow: &mut Dataflow, coord: IVec2) -> Outcome {
-    let id = find_equipment(flow, coord)?;
+    let id = find_equipment(flow, coord).map_err(CommandError::NotFound)?;
     let cell = flow
         .find_resources::<AutomationResource>()
         .map_err(|_| "設備がありません")?;
@@ -257,42 +270,30 @@ pub(crate) fn remove(flow: &mut Dataflow, coord: IVec2) -> Outcome {
         .map_err(|_| "設備がありません")?
         .size;
     let center = block.coord.as_vec2() + size.as_vec2() * 0.5;
-    let item_id = cell.borrow().map_err(|_| "設備を撤去できません")?.definitions[&block.archetype_id].item_id;
-    let mut items = vec![Item {
-        archetype_id: item_id,
+    let r = cell.borrow().map_err(|_| "設備を撤去できません")?;
+    let info = &r.definitions[&block.archetype_id];
+    let mut items = vec![ItemStack {
+        archetype_id: info.item_id,
         amount: 1,
     }];
-    for inventory_id in [INPUT, PROCESSING, OUTPUT]
-        .into_iter()
-        .filter_map(|slot| flow.get_block_inventory(id, slot))
-    {
+    for &role in info.inventory_roles() {
+        let inventory_id = info.inventory(flow, id, role).ok_or("在庫がありません")?;
         items.extend_from_slice(
             &flow
-                .get_item_page(inventory_id)
+                .get_inventory(inventory_id)
                 .map_err(|_| "在庫を読み込めません")?
-                .items,
+                .stacks,
         );
     }
 
-    let r = cell.borrow().unwrap();
     if r.net.active == Some(id) {
-        return Err("製造中です");
-    }
-    let capacity = limit(flow, &r, Some(id));
-    if flow
-        .get_item_page(flow.base().unwrap())
-        .unwrap()
-        .items
-        .iter()
-        .any(|i| i.amount > capacity)
-    {
-        return Err("拠点在庫が容量を超えます");
+        return Err("製造中です".into());
     }
     for &other in r.states.keys().filter(|&&x| x != id) {
-        if matches!(role(flow, &r, other), "storage" | "inlet" | "outlet")
+        if matches!(role(flow, &r, other), "storage" | "inlet")
             && !connected(flow, &r, flow.get_block(other).unwrap().coord, Some(id))
         {
-            return Err("倉庫が分断されます");
+            return Err("倉庫が分断されます".into());
         }
     }
     for edge in r.net.edges.iter().filter(|e| e.from == id || e.to == id) {
@@ -309,23 +310,15 @@ pub(crate) fn remove(flow: &mut Dataflow, coord: IVec2) -> Outcome {
                 let angle = (drops.len() % 8) as f32 * std::f32::consts::FRAC_PI_4;
                 center + Vec2::from_angle(angle) * 0.24
             };
-            drops.push(ItemEntitySystem::spawn(flow, drop_coord, item).map_err(|_| "アイテムを生成できません")?);
+            drops.push(
+                ItemEntitySystem::spawn(flow, drop_coord, item)
+                    .map_err(|_| "アイテムを生成できません")?,
+            );
         }
-        cell.borrow_mut()
-            .map_err(|_| "設備を撤去できません")?
-            .states
-            .get_mut(&id)
-            .ok_or("設備がありません")?
-            .dismantling = true;
         flow.remove_block(id).map_err(|_| "設備を撤去できません")?;
         Ok(())
     })();
     if result.is_err() {
-        if let Ok(mut resource) = cell.borrow_mut() {
-            if let Some(state) = resource.states.get_mut(&id) {
-                state.dismantling = false;
-            }
-        }
         for &drop in &drops {
             flow.remove_entity(drop)
                 .expect("discard drop for equipment that was not removed");
@@ -337,7 +330,6 @@ pub(crate) fn remove(flow: &mut Dataflow, coord: IVec2) -> Outcome {
             .net
             .edges
             .retain(|e| e.from != id && e.to != id);
-        flow.resize_base(capacity).unwrap();
         for drop in drops {
             super::item_entity::recover(flow, drop);
         }
@@ -346,7 +338,7 @@ pub(crate) fn remove(flow: &mut Dataflow, coord: IVec2) -> Outcome {
 }
 
 pub(crate) fn enable(flow: &mut Dataflow, coord: IVec2, enabled: bool) -> Outcome {
-    let id = find_equipment(flow, coord)?;
+    let id = find_equipment(flow, coord).map_err(CommandError::NotFound)?;
     let cell = flow.find_resources::<AutomationResource>().unwrap();
     let mut resource = cell.borrow_mut().unwrap();
     let state = resource.states.get_mut(&id).unwrap();
@@ -377,7 +369,7 @@ pub(crate) fn inspect(flow: &Dataflow, coord: IVec2) -> VarDictionary {
         "加工中"
     } else if info.process.as_ref().is_some_and(|recipe| {
         recipe.take.iter().any(|item| {
-            let input = flow.get_block_inventory(id, INPUT).unwrap();
+            let input = info.inventory(flow, id, INPUT).unwrap();
             flow.get_item_amount(input, item.archetype_id).unwrap() < item.amount
         })
     }) {
@@ -386,8 +378,8 @@ pub(crate) fn inspect(flow: &Dataflow, coord: IVec2) -> VarDictionary {
         "稼働中"
     };
     let mut slots = VarDictionary::new();
-    for slot in [INPUT, PROCESSING, OUTPUT] {
-        if let Some(inventory_id) = flow.get_block_inventory(id, slot) {
+    for &slot in info.inventory_roles() {
+        if let Some(inventory_id) = info.inventory(flow, id, slot) {
             slots.set(slot, &inventory::items(flow, inventory_id));
         }
     }
@@ -401,26 +393,29 @@ pub(crate) fn transfer(
     item_id: u16,
     amount: u32,
     deposit: bool,
-) -> Outcome {
+) -> Result<u32, inventory::TransferError> {
     let id = find_equipment(flow, coord)?;
-    let bag = flow.base().ok_or("プレイヤーがいません")?;
+    let bag = crate::addon::inventory::global(flow).ok_or("共有在庫がありません")?;
     let cell = flow.find_resources::<AutomationResource>().unwrap();
     if matches!(
         role(flow, &cell.borrow().unwrap(), id),
-        "warehouse" | "inlet" | "outlet" | "storage"
+        "warehouse" | "inlet" | "storage"
     ) {
-        return Err("拠点管理端末から設定してください");
+        return Err("拠点管理端末から設定してください".into());
     }
-    let inventory_id = flow.get_block_inventory(id, slot).ok_or("在庫がありません")?;
+    let kind = flow.get_block(id).unwrap().archetype_id;
+    let inventory_id = cell.borrow().unwrap().definitions[&kind]
+        .inventory(flow, id, slot)
+        .ok_or("在庫がありません")?;
     if slot == PROCESSING || (deposit && slot != INPUT) {
-        return Err("移動できません");
+        return Err("移動できません".into());
     }
     if deposit {
         let cell = flow.find_resources::<AutomationResource>().unwrap();
         let resource = cell.borrow().unwrap();
         let info = &resource.definitions[&flow.get_block(id).unwrap().archetype_id];
         if !info.accepts_item(item_id) {
-            return Err("材料が違います");
+            return Err("材料が違います".into());
         }
     }
     inventory::transfer(flow, bag, inventory_id, item_id, amount, deposit)
@@ -454,9 +449,9 @@ impl AutomationSystem {
             }
             let block = flow.get_block(id)?;
             let info = &resource.definitions[&block.archetype_id];
-            let input = flow.get_block_inventory(id, INPUT);
+            let input = info.inventory(flow, id, INPUT);
             let output = if info.process.is_some() {
-                flow.get_block_inventory(id, OUTPUT)
+                info.inventory(flow, id, OUTPUT)
             } else {
                 input
             };
@@ -467,15 +462,11 @@ impl AutomationSystem {
                     kind: block.archetype_id,
                     input,
                     output,
-                    processing: match &info.process {
-                        Some(recipe) if !recipe.take.is_empty() => flow.get_block_inventory(id, PROCESSING),
-                        _ => None,
-                    },
+                    processing: info.inventory(flow, id, PROCESSING),
                 });
             }
         }
         order.sort_unstable_by_key(|machine| (machine.coord.x, machine.coord.y));
-        let mut changes = Vec::new();
         for _ in 0..ticks {
             industry_tick(flow, &mut resource);
             let AutomationResource {
@@ -484,7 +475,7 @@ impl AutomationSystem {
                 net,
                 ..
             } = &mut *resource;
-            for &Machine {
+            'machine: for &Machine {
                 id,
                 kind,
                 input,
@@ -506,16 +497,23 @@ impl AutomationSystem {
                 if state.elapsed == 0 && !recipe.take.is_empty() {
                     let source = input.unwrap();
                     let destination = processing.unwrap();
-                    changes.clear();
-                    changes.extend(recipe.take.iter().copied().map(|item| ItemChange::Transfer {
-                        source,
-                        destination,
-                        item,
-                    }));
-                    match flow.apply_item_changes(&changes) {
-                        Ok(()) => {}
-                        Err(DataflowError::ItemError(ItemError::ItemConflict)) => continue,
-                        Err(err) => return Err(err),
+                    // Processing is empty between jobs. Check every input before moving any.
+                    let inventory = flow.get_inventory(destination)?;
+                    let limits = flow.get_inventory_archetype(inventory.archetype_id)?;
+                    if !inventory.stacks.is_empty()
+                        || recipe.take.len() > limits.max_variety as usize
+                    {
+                        continue;
+                    }
+                    for item in &recipe.take {
+                        if flow.get_item_amount(source, item.archetype_id)? < item.amount
+                            || flow.get_item_capacity(destination, item.archetype_id)? < item.amount
+                        {
+                            continue 'machine;
+                        }
+                    }
+                    for &item in &recipe.take {
+                        flow.transfer_item(source, destination, item)?;
                     }
                 }
                 if state.elapsed < recipe.ticks {
@@ -525,20 +523,34 @@ impl AutomationSystem {
                     }
                 }
 
-                changes.clear();
-                changes.extend(recipe.take.iter().copied().map(|item| ItemChange::Remove {
-                    inventory_id: processing.unwrap(),
-                    item,
-                }));
-                changes.extend(recipe.give.iter().copied().map(|item| ItemChange::Insert {
-                    inventory_id: output,
-                    item,
-                }));
-                match flow.apply_item_changes(&changes) {
-                    Ok(()) => state.elapsed = 0,
-                    Err(DataflowError::ItemError(ItemError::ItemConflict)) => {}
-                    Err(err) => return Err(err),
+                // Recipe IDs are unique. Each missing output needs one free slot.
+                let inventory = flow.get_inventory(output)?;
+                let limits = flow.get_inventory_archetype(inventory.archetype_id)?;
+                let mut variety = inventory.stacks.len();
+                for item in &recipe.give {
+                    let capacity = flow.get_item_capacity(output, item.archetype_id)?;
+                    if capacity < item.amount {
+                        continue 'machine;
+                    }
+                    if capacity == limits.max_stack {
+                        variety += 1;
+                    }
                 }
+                if variety > limits.max_variety as usize {
+                    continue;
+                }
+                for item in &recipe.take {
+                    if flow.get_item_amount(processing.unwrap(), item.archetype_id)? < item.amount {
+                        continue 'machine;
+                    }
+                }
+                for &item in &recipe.take {
+                    flow.remove_item(processing.unwrap(), item)?;
+                }
+                for &item in &recipe.give {
+                    flow.insert_item(output, item)?;
+                }
+                state.elapsed = 0;
             }
 
             transport(flow, &mut resource);
@@ -557,19 +569,20 @@ mod tests {
     };
     use native_core::dataflow::Entity;
     use native_core::dataflow::{
-        BlockFieldInfo, BlockInfo, DataflowInfo, EntityFieldInfo, EntityInfo, EventHandlers, ItemInfo, ItemStorageInfo,
-        TileFieldInfo,
+        BlockFieldInfo, BlockInfo, DataflowInfo, EntityFieldInfo, EntityInfo, EventHandlers,
+        ItemInfo, ItemStorageInfo, TileFieldInfo,
     };
     use native_core::{self as core, Vec2};
     use std::rc::Rc;
 
     fn world(size: IVec2, configure: impl FnOnce(&mut AutomationResource)) -> Dataflow {
-        let (blocks, items, mut resource) = crate::addon::content::automation_test_content();
+        let (blocks, items, mut resource, inventories) =
+            crate::addon::content::automation_test_content();
         configure(&mut resource);
         let equipment = resource
             .catalog
             .iter()
-            .map(|(id, _)| Item {
+            .map(|(id, _)| ItemStack {
                 archetype_id: resource.definitions[id].item_id,
                 amount: 1,
             })
@@ -582,7 +595,10 @@ mod tests {
                         display_name: String::new(),
                         description: String::new(),
                         hint_rect: core::Rect2::new(Vec2::splat(-0.3), Vec2::splat(0.3)),
-                        collision_rect: Some(core::Rect2::new(Vec2::splat(-0.25), Vec2::splat(0.25))),
+                        collision_rect: Some(core::Rect2::new(
+                            Vec2::splat(-0.25),
+                            Vec2::splat(0.25),
+                        )),
                         y_sorting: false,
                     },
                     EntityInfo {
@@ -603,15 +619,18 @@ mod tests {
                         description: String::new(),
                         size,
                         hint_rect: core::Rect2::new(Vec2::splat(-4.0), Vec2::splat(4.0)),
-                        collision_rect: (index != 1).then(|| core::Rect2::new(Vec2::ZERO, size.as_vec2())),
+                        collision_rect: (index != 1)
+                            .then(|| core::Rect2::new(Vec2::ZERO, size.as_vec2())),
                         y_sorting: false,
                     })
                     .collect(),
             },
             item_storage: ItemStorageInfo {
+                inventories,
                 items: items
                     .into_iter()
                     .map(|name| ItemInfo {
+                        kind: native_core::dataflow::ItemKind::Solid,
                         display_name: name,
                         description: String::new(),
                     })
@@ -630,10 +649,10 @@ mod tests {
         flow.insert_resources(PlayerResource::new(PlayerSettings {
             spawn: [0.0, 3.0],
             speed: 2.0,
-            max_variety: 32,
-            max_stack: 64,
         }))
         .unwrap();
+        flow.insert_resources(crate::addon::inventory::InventoryResource::new(vec![]))
+            .unwrap();
         flow.insert_resources(ItemEntityResource::new(
             1,
             DropSettings {
@@ -650,12 +669,8 @@ mod tests {
             })
             .unwrap();
         let bag = flow
-            .insert_inventory(Inventory {
-                owner: InventoryOwner::Base,
-                max_stack: 64,
-                max_variety: 32,
-            })
-            .unwrap();
+            .insert_inventories(InventoryOwner::Global, &[0])
+            .unwrap()[0];
         for item in equipment {
             flow.insert_item(bag, item).unwrap();
         }
@@ -680,8 +695,11 @@ mod tests {
         .unwrap()
     }
 
-    fn item(archetype_id: u16, amount: u32) -> Item {
-        Item { archetype_id, amount }
+    fn item(archetype_id: u16, amount: u32) -> ItemStack {
+        ItemStack {
+            archetype_id,
+            amount,
+        }
     }
 
     fn count(flow: &Dataflow, id: BlockId, kind: u16) -> u32 {
@@ -712,7 +730,7 @@ mod tests {
             run(&mut f, 12);
             assert_eq!(count(&f, chest, 0), 1);
             assert_eq!(
-                f.get_item_amount(f.get_block_inventory(miner, OUTPUT).unwrap(), 0)
+                f.get_item_amount(f.get_block_inventory(miner, 0).unwrap(), 0)
                     .unwrap(),
                 0
             );
@@ -720,42 +738,29 @@ mod tests {
     }
 
     #[test]
-    fn supply_and_return_limits() {
-        let mut f = world(IVec2::ONE, |_| {});
-        let base = f.base().unwrap();
-        let player = PlayerSystem::inventory(&f).unwrap();
-        f.insert_item(base, item(16, 12)).unwrap();
-        supplies(&mut f, 16, 12, false).unwrap();
-        assert_eq!(f.get_item_amount(player, 16).unwrap(), 10);
-        assert!(supplies(&mut f, 16, 1, false).is_err());
-        assert!(supplies(&mut f, 7, 1, false).is_err());
-        supplies(&mut f, 16, 10, true).unwrap();
-        assert_eq!(f.get_item_amount(base, 16).unwrap(), 12);
-    }
-
-    #[test]
     fn warehouse_network_and_capacity() {
         let mut f = world(IVec2::ONE, |_| {});
-        let base = f.base().unwrap();
+        let base = crate::addon::inventory::global(&f).unwrap();
         assert!(super::place(&mut f, 6, IVec2::X).is_err());
         super::place(&mut f, 4, IVec2::ZERO).unwrap();
         super::place(&mut f, 5, IVec2::X).unwrap();
-        super::place(&mut f, 7, IVec2::X * 2).unwrap();
-        assert_eq!(f.get_inventory(base).unwrap().max_stack, 256);
+        super::place(&mut f, 6, IVec2::X * 2).unwrap();
+        assert_eq!(
+            f.get_inventory_archetype(f.get_inventory(base).unwrap().archetype_id)
+                .unwrap()
+                .max_stack,
+            64
+        );
         assert!(remove(&mut f, IVec2::X).is_err());
         remove(&mut f, IVec2::X * 2).unwrap();
-        f.insert_item(base, item(0, 200)).unwrap();
-        assert!(remove(&mut f, IVec2::X).is_err());
-        f.remove_item(base, item(0, 200)).unwrap();
+        assert!(f.insert_item(base, item(0, 65)).is_err());
         remove(&mut f, IVec2::X).unwrap();
-        configure(&mut f, IVec2::ZERO, 0, 0).unwrap();
-        assert_eq!(f.get_inventory(base).unwrap().max_stack, 320);
     }
 
     #[test]
     fn slow_production_rotates_outputs() {
         let mut f = world(IVec2::ONE, |_| {});
-        let base = f.base().unwrap();
+        let base = crate::addon::inventory::global(&f).unwrap();
         let belt = equipment_item(&f, 1);
         f.insert_item(base, item(belt, 1)).unwrap();
         place(&mut f, 0, 0);
@@ -771,7 +776,7 @@ mod tests {
     #[test]
     fn merge_backpressure_and_recovery() {
         let mut f = world(IVec2::ONE, |_| {});
-        let base = f.base().unwrap();
+        let base = crate::addon::inventory::global(&f).unwrap();
         let belt = equipment_item(&f, 1);
         f.insert_item(base, item(belt, 1)).unwrap();
         let chest = place(&mut f, 3, 0);
@@ -792,12 +797,12 @@ mod tests {
     #[test]
     fn recursive_craft_score_and_cancel() {
         let mut f = world(IVec2::ONE, |_| {});
-        let base = f.base().unwrap();
+        let base = crate::addon::inventory::global(&f).unwrap();
         f.insert_item(base, item(0, 8)).unwrap();
         assert!(order(&mut f, 2).is_err());
-        place(&mut f, 8, 0);
+        place(&mut f, 7, 0);
         place(&mut f, 2, 1);
-        assert_eq!(order(&mut f, 4), Err("スコア上限超過"));
+        assert_eq!(order(&mut f, 4), Err("スコア上限超過".into()));
         order(&mut f, 2).unwrap();
         run(&mut f, 2);
         assert!(order(&mut f, 1).is_err());
@@ -806,17 +811,25 @@ mod tests {
         assert_eq!(f.get_item_amount(base, 0).unwrap(), 8);
         order(&mut f, 2).unwrap();
         run(&mut f, 140);
-        assert_eq!(f.get_item_amount(base, 15).unwrap(), 1);
+        let product = f
+            .find_resources::<AutomationResource>()
+            .unwrap()
+            .borrow()
+            .unwrap()
+            .recipes[2]
+            .give[0]
+            .archetype_id;
+        assert_eq!(f.get_item_amount(base, product).unwrap(), 1);
         assert_eq!(f.get_item_amount(base, 0).unwrap(), 4);
     }
 
     #[test]
     fn completed_line_waits_for_real_stock() {
         let mut f = world(IVec2::ONE, |_| {});
-        let base = f.base().unwrap();
+        let base = crate::addon::inventory::global(&f).unwrap();
         let belt = equipment_item(&f, 1);
         f.insert_item(base, item(belt, 1)).unwrap();
-        for (x, kind) in [0, 2, 6, 4, 8].into_iter().enumerate() {
+        for (x, kind) in [0, 2, 6, 4, 7].into_iter().enumerate() {
             place(&mut f, kind, x as i32);
         }
         link(&mut f, vec![IVec2::X, IVec2::X * 2]).unwrap();
@@ -846,7 +859,7 @@ mod tests {
     }
 
     #[test]
-    fn processing_waits_for_output_and_protects_inventory() {
+    fn processing_waits_for_output() {
         let mut flow = world(IVec2::ONE, |_| {});
         let id = place(&mut flow, 2, 0);
         let chest = place(&mut flow, 3, 1);
@@ -857,7 +870,6 @@ mod tests {
         assert_eq!(flow.get_item_amount(input, 0).unwrap(), 2);
         assert_eq!(flow.get_item_amount(processing, 0).unwrap(), 2);
         flow.remove_item(input, item(0, 2)).unwrap();
-        assert!(flow.remove_block(id).is_err());
         run(&mut flow, 46);
         assert_eq!(count(&flow, chest, 1), 0);
         assert_eq!(count(&flow, chest, 0), 0);
@@ -869,12 +881,12 @@ mod tests {
         run(&mut flow, 1);
         assert_eq!(flow.get_item_amount(processing, 0).unwrap(), 0);
         assert_eq!(flow.get_item_amount(output, 1).unwrap(), 64);
-        assert!(flow.remove_block(id).is_err());
         flow.remove_item(output, item(1, 64)).unwrap();
         remove(&mut flow, IVec2::ZERO).unwrap();
         assert_eq!(place(&mut flow, 0, 0), id);
         run(&mut flow, 24);
-        let output = flow.get_block_inventory(id, OUTPUT).unwrap();
+        let output = flow.get_block_inventory(id, 0).unwrap();
+        assert!(flow.get_block_inventory(id, 1).is_none());
         assert_eq!(flow.get_item_amount(output, 0).unwrap(), 1);
         flow.remove_item(output, item(0, 1)).unwrap();
         remove(&mut flow, IVec2::ZERO).unwrap();
@@ -893,13 +905,17 @@ mod tests {
         flow.insert_item(input, item(0, 2)).unwrap();
         run(&mut flow, 1);
         assert_eq!(flow.get_item_amount(input, 0).unwrap(), 2);
-        assert!(flow.get_item_page(processing).unwrap().items.is_empty());
-        assert!(flow.remove_block(id).is_err());
+        assert!(flow.get_inventory(processing).unwrap().stacks.is_empty());
         flow.insert_item(input, item(2, 1)).unwrap();
         run(&mut flow, 1);
-        assert!(flow.get_item_page(input).unwrap().items.is_empty());
+        assert!(flow.get_inventory(input).unwrap().stacks.is_empty());
         assert_eq!(flow.get_item_amount(processing, 0).unwrap(), 2);
         assert_eq!(flow.get_item_amount(processing, 2).unwrap(), 1);
+
+        flow.remove_block(id).unwrap();
+        assert!(flow.get_inventory(processing).is_err());
+        let cell = flow.find_resources::<AutomationResource>().unwrap();
+        assert!(!cell.borrow().unwrap().states.contains_key(&id));
     }
 
     #[test]
@@ -911,10 +927,9 @@ mod tests {
         enable(&mut flow, IVec2::ZERO, false).unwrap();
         AutomationSystem::process(&mut flow, 100).unwrap();
         let inventory_id = flow
-            .get_block_inventory(find_equipment(&flow, IVec2::ZERO).unwrap(), OUTPUT)
+            .get_block_inventory(find_equipment(&flow, IVec2::ZERO).unwrap(), 0)
             .unwrap();
         assert_eq!(flow.get_item_amount(inventory_id, 0).unwrap(), 1);
-        assert!(flow.remove_block(find_equipment(&flow, IVec2::ZERO).unwrap()).is_err());
         enable(&mut flow, IVec2::ZERO, true).unwrap();
         AutomationSystem::process(&mut flow, 24).unwrap();
         assert_eq!(flow.get_item_amount(inventory_id, 0).unwrap(), 2);
@@ -923,7 +938,7 @@ mod tests {
     #[test]
     fn placement_consumes_stock_and_checks_collision() {
         let mut flow = world(IVec2::ONE, |_| {});
-        let bag = flow.base().unwrap();
+        let bag = crate::addon::inventory::global(&flow).unwrap();
         let miner = equipment_item(&flow, 0);
         let belt = equipment_item(&flow, 1);
         let player_cell = IVec2::new(0, 3);
@@ -951,9 +966,15 @@ mod tests {
         let mut flow = world(IVec2::ONE, |_| {});
         place(&mut flow, 0, 2);
         place(&mut flow, 1, 1);
-        let mut player = flow.get_entity(PlayerSystem::current(&flow).unwrap()).unwrap().clone();
+        let mut player = flow
+            .get_entity(PlayerSystem::current(&flow).unwrap())
+            .unwrap()
+            .clone();
         player.coord = Vec2::splat(0.5);
-        assert_eq!(limit_movement(&flow, &player, Vec2::new(1.5, 0.5)), Vec2::new(1.5, 0.5));
+        assert_eq!(
+            limit_movement(&flow, &player, Vec2::new(1.5, 0.5)),
+            Vec2::new(1.5, 0.5)
+        );
         assert_eq!(
             limit_movement(&flow, &player, Vec2::new(4.0, 0.5)),
             Vec2::new(1.75, 0.5)
@@ -970,8 +991,8 @@ mod tests {
         let mut flow = world(IVec2::ONE, |_| {});
         let furnace = place(&mut flow, 2, 0);
         let chest = place(&mut flow, 3, 5);
-        let [input, processing, output] =
-            [INPUT, PROCESSING, OUTPUT].map(|slot| flow.get_block_inventory(furnace, slot).unwrap());
+        let [input, processing, output] = [INPUT, PROCESSING, OUTPUT]
+            .map(|slot| flow.get_block_inventory(furnace, slot).unwrap());
         flow.insert_item(input, item(0, 5)).unwrap();
         flow.insert_item(output, item(1, 6)).unwrap();
         run(&mut flow, 1);
@@ -986,7 +1007,7 @@ mod tests {
         remove(&mut flow, IVec2::ZERO).unwrap();
         assert!(flow.get_block(furnace).is_err());
         let furnace_item = equipment_item(&flow, 2);
-        let bag = flow.base().unwrap();
+        let bag = crate::addon::inventory::global(&flow).unwrap();
         assert_eq!(flow.get_item_amount(bag, 0).unwrap(), 5);
         assert_eq!(flow.get_item_amount(bag, 1).unwrap(), 6);
         assert_eq!(flow.get_item_amount(bag, furnace_item).unwrap(), 2);
@@ -994,7 +1015,7 @@ mod tests {
         flow.insert_item(chest_input, item(0, 200)).unwrap();
         remove(&mut flow, IVec2::new(5, 0)).unwrap();
         let player = PlayerSystem::current(&flow).unwrap();
-        let bag = flow.base().unwrap();
+        let bag = crate::addon::inventory::global(&flow).unwrap();
         flow.move_entity(player, Vec2::new(5.5, 0.5)).unwrap();
         ItemEntitySystem::process(&mut flow, 0.1);
         assert_eq!(flow.get_item_amount(bag, 0).unwrap(), 64);

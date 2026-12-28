@@ -31,7 +31,7 @@ func display(rows: Array, locked := false):
 			slot.get_node("Count").text = ""
 			continue
 		var row = rows[i]
-		slot.set_meta("item", row.kind)
-		slot.icon = icons[row.kind][0]
-		slot.tooltip_text = icons[row.kind][1]
+		slot.set_meta("item", row.item_id)
+		slot.icon = icons[row.item_id][0]
+		slot.tooltip_text = icons[row.item_id][1]
 		slot.get_node("Count").text = str(row.amount)

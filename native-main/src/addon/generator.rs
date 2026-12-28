@@ -7,12 +7,18 @@ pub trait Generator {
 
 // method for generating
 
-pub struct DiscreteGenerator<F> where F: Fn(&mut dataflow::Dataflow, IVec2) {
+pub struct DiscreteGenerator<F>
+where
+    F: Fn(&mut dataflow::Dataflow, IVec2),
+{
     pub probability: f32,
     pub sample_fn: F,
 }
 
-impl<F> Generator for DiscreteGenerator<F> where F: Fn(&mut dataflow::Dataflow, IVec2)  {
+impl<F> Generator for DiscreteGenerator<F>
+where
+    F: Fn(&mut dataflow::Dataflow, IVec2),
+{
     fn generate(&self, dataflow: &mut dataflow::Dataflow, broad_rect: IRect2) {
         if self.probability == 0.0 {
             return;
@@ -34,19 +40,27 @@ impl<F> Generator for DiscreteGenerator<F> where F: Fn(&mut dataflow::Dataflow, 
     }
 }
 
-pub struct RandomGenerator<F> where F: Fn(&mut dataflow::Dataflow, Vec2) {
+pub struct RandomGenerator<F>
+where
+    F: Fn(&mut dataflow::Dataflow, Vec2),
+{
     pub probability: f32,
     pub sample_fn: F,
 }
 
-impl<F> Generator for RandomGenerator<F> where F: Fn(&mut dataflow::Dataflow, Vec2) {
+impl<F> Generator for RandomGenerator<F>
+where
+    F: Fn(&mut dataflow::Dataflow, Vec2),
+{
     fn generate(&self, dataflow: &mut dataflow::Dataflow, broad_rect: IRect2) {
         let rng = &mut rand::rng();
 
         let generate_count = (broad_rect.volume() as f32 * self.probability) as i32;
         for _ in 0..generate_count {
-            let x = rand::RngExt::random_range(rng, broad_rect.min.x as f32..broad_rect.max.x as f32);
-            let y = rand::RngExt::random_range(rng, broad_rect.min.y as f32..broad_rect.max.y as f32);
+            let x =
+                rand::RngExt::random_range(rng, broad_rect.min.x as f32..broad_rect.max.x as f32);
+            let y =
+                rand::RngExt::random_range(rng, broad_rect.min.y as f32..broad_rect.max.y as f32);
             let coord = Vec2::new(x, y);
 
             (self.sample_fn)(dataflow, coord)
@@ -81,7 +95,10 @@ pub struct GeneratorSystem;
 impl GeneratorSystem {
     const CHUNK_SIZE: u32 = 32;
 
-    pub fn generate(dataflow: &mut dataflow::Dataflow, rect: Rect2) -> Result<(), dataflow::DataflowError> {
+    pub fn generate(
+        dataflow: &mut dataflow::Dataflow,
+        rect: Rect2,
+    ) -> Result<(), dataflow::DataflowError> {
         let resource = dataflow.find_resources::<GeneratorResource>()?;
         let mut resource = resource.borrow_mut()?;
 

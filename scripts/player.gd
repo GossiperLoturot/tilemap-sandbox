@@ -14,9 +14,9 @@ signal view_rect_changed(rect: Rect2)
 
 func _process(delta) -> void:
 	var move_input = Input.get_vector("left", "right", "down", "up")
-	Context.queue_input(move_input)
+	Context.player.queue_movement(move_input)
 
-	var location = Context.get_player_location()
+	var location = Context.player.get_position()
 
 	if not get_viewport().gui_get_hovered_control() and Input.is_action_just_released("scroll_up"):
 		_scroll = clamp(_scroll - 0.25, log(16.0), log(512.0))

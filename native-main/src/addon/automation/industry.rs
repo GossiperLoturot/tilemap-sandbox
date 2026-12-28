@@ -9,8 +9,7 @@ pub(super) struct Industry {
     pub(super) active: Option<BlockId>,
     queue: VecDeque<usize>,
     job: Option<Job>,
-    events: Vec<Item>,
-    deliveries: Vec<Item>,
+    deliveries: Vec<ItemStack>,
     message: String,
 }
 pub(super) struct Edge {
@@ -18,14 +17,14 @@ pub(super) struct Edge {
     pub(super) to: BlockId,
     id: i64,
     path: Vec<IVec2>,
-    cost: Item,
+    cost: ItemStack,
     duration: u32,
     left: u32,
     waiting: u64,
-    cargo: Option<Item>,
+    cargo: Option<ItemStack>,
 }
 impl Edge {
-    pub(super) fn refund(&self) -> impl Iterator<Item = Item> {
+    pub(super) fn refund(&self) -> impl Iterator<Item = ItemStack> {
         std::iter::once(self.cost).chain(self.cargo)
     }
 }
@@ -49,73 +48,72 @@ pub(super) fn connected(f: &Dataflow, r: &R, c: IVec2, skip: Option<BlockId>) ->
             }
             match role(f, r, id) {
                 "warehouse" => return true,
-                "storage" | "inlet" | "outlet" => stack.push(p + d),
+                "storage" | "inlet" => stack.push(p + d),
                 _ => {}
             }
         }
     }
     false
 }
-pub(super) fn limit(f: &Dataflow, r: &R, skip: Option<BlockId>) -> u32 {
-    r.states
-        .iter()
-        .filter(|(id, _)| Some(**id) != skip)
-        .fold(64u32, |n, (&id, s)| {
-            n.saturating_add(match role(f, r, id) {
-                "warehouse" => r.warehouse_capacity * (1 + s.level),
-                "storage" => r.storage_capacity,
-                _ => 0,
-            })
-        })
+pub(crate) fn can_connect(f: &Dataflow, path: &[IVec2]) -> bool {
+    validate_connection(f, path).is_ok()
 }
-pub(crate) fn shipped(f: &Dataflow, item: Item) {
-    if let Ok(c) = f.find_resources::<R>() {
-        c.borrow_mut().unwrap().net.events.push(item);
-    }
-}
-pub(crate) fn supplies(f: &mut Dataflow, key: u16, n: u32, send: bool) -> Outcome {
-    let cell = f.find_resources::<R>().unwrap();
-    let r = cell.borrow().unwrap();
-    let max = *r.carry.get(key as usize).filter(|&&v| v > 0).ok_or("携帯不可")?;
-    let bag = PlayerSystem::inventory(f).ok_or("プレイヤー不在")?;
-    let n = if send {
-        n
-    } else {
-        n.min(max.saturating_sub(f.get_item_amount(bag, key).unwrap()))
-    };
-    inventory::transfer(f, bag, f.base().unwrap(), key, n, send)
-}
-pub(crate) fn link(f: &mut Dataflow, path: Vec<IVec2>) -> Outcome {
+
+fn validate_connection(
+    f: &Dataflow,
+    path: &[IVec2],
+) -> Result<(BlockId, BlockId, ItemStack, u32), CommandError> {
     if path.len() < 2 {
-        return Err("接続先を選択");
+        return Err("接続先を選択".into());
     }
     let from = find_equipment(f, path[0])?;
     let to = find_equipment(f, *path.last().unwrap())?;
     let cell = f.find_resources::<R>().unwrap();
-    let mut r = cell.borrow_mut().unwrap();
+    let r = cell.borrow().unwrap();
     if from == to
         || !def(f, &r, from).output
         || !def(f, &r, to).input
         || r.net.edges.iter().any(|e| e.from == from && e.to == to)
     {
-        return Err("接続できません");
+        return Err("接続できません".into());
     }
     let mut dist = 0u32;
     for p in path.windows(2) {
         if p[0].x != p[1].x && p[0].y != p[1].y {
-            return Err("直角に接続してください");
+            return Err("直角に接続してください".into());
         }
         dist = dist
             .saturating_add(p[0].x.abs_diff(p[1].x))
             .saturating_add(p[0].y.abs_diff(p[1].y));
     }
-    let belt = r.definitions.values().find(|i| i.belt).ok_or("ベルト未定義")?;
-    let cost = Item {
+    let belt = r
+        .definitions
+        .values()
+        .find(|i| i.belt)
+        .ok_or("ベルト未定義")?;
+    let cost = ItemStack {
         archetype_id: belt.item_id,
         amount: 1,
     };
     let duration = (dist.saturating_mul(r.ticks_per_cell) / belt.rate).max(1);
-    f.remove_item(f.base().unwrap(), cost).map_err(|_| "ベルト不足")?;
+    if f.get_item_amount(
+        crate::addon::inventory::global(f).unwrap(),
+        cost.archetype_id,
+    )
+    .unwrap_or_default()
+        == 0
+    {
+        return Err(CommandError::MissingItems("ベルト不足"));
+    }
+    Ok((from, to, cost, duration))
+}
+
+pub(crate) fn link(f: &mut Dataflow, path: Vec<IVec2>) -> Result<i64, CommandError> {
+    let (from, to, cost, duration) = validate_connection(f, &path)?;
+    let cell = f.find_resources::<R>().unwrap();
+    let mut r = cell.borrow_mut().unwrap();
+    f.remove_item(crate::addon::inventory::global(f).unwrap(), cost)
+        .map_err(|_| CommandError::MissingItems("ベルト不足"))?;
     r.net.serial += 1;
     let id = r.net.serial;
     r.net.edges.push(Edge {
@@ -129,12 +127,17 @@ pub(crate) fn link(f: &mut Dataflow, path: Vec<IVec2>) -> Outcome {
         cargo: None,
         id,
     });
-    Ok(())
+    Ok(id)
 }
 pub(crate) fn unlink(f: &mut Dataflow, id: i64) -> Outcome {
     let cell = f.find_resources::<R>().unwrap();
     let mut r = cell.borrow_mut().unwrap();
-    let i = r.net.edges.iter().position(|e| e.id == id).ok_or("配管なし")?;
+    let i = r
+        .net
+        .edges
+        .iter()
+        .position(|e| e.id == id)
+        .ok_or("配管なし")?;
     let pos = r.net.edges[i].path[0].as_vec2() + Vec2::splat(0.5);
     let mut drops = vec![];
     for item in r.net.edges[i].refund() {
@@ -144,7 +147,7 @@ pub(crate) fn unlink(f: &mut Dataflow, id: i64) -> Outcome {
                 for d in drops {
                     let _ = f.remove_entity(d);
                 }
-                return Err("回収失敗");
+                return Err("回収失敗".into());
             }
         }
     }
@@ -154,49 +157,13 @@ pub(crate) fn unlink(f: &mut Dataflow, id: i64) -> Outcome {
     }
     Ok(())
 }
-pub(crate) fn configure(f: &mut Dataflow, p: IVec2, key: u16, n: u32) -> Outcome {
-    let id = find_equipment(f, p)?;
-    let cell = f.find_resources::<R>().unwrap();
-    let mut r = cell.borrow_mut().unwrap();
-    match role(f, &r, id) {
-        "warehouse" => {
-            if r.states[&id].level >= 3 {
-                return Err("最大レベル");
-            }
-            let item = r
-                .definitions
-                .values()
-                .find(|i| i.role == "storage")
-                .ok_or("増築材なし")?
-                .item_id;
-            f.remove_item(
-                f.base().unwrap(),
-                Item {
-                    archetype_id: item,
-                    amount: 1,
-                },
-            )
-            .map_err(|_| "保管ユニット不足")?;
-            r.states.get_mut(&id).unwrap().level += 1;
-            f.resize_base(limit(f, &r, None)).unwrap();
-        }
-        "outlet" if (key as usize) < r.carry.len() => {
-            let s = r.states.get_mut(&id).unwrap();
-            s.filter = Some(key);
-            s.reserve = n;
-        }
-        _ => return Err("設定不可"),
-    }
-    Ok(())
-}
 pub(super) fn transport(f: &mut Dataflow, r: &mut R) {
     let count = r.net.edges.len();
     if count == 0 {
         return;
     }
-    let base = f.base().unwrap();
+    let base = crate::addon::inventory::global(f).unwrap();
     let mut used = AHashMap::<BlockId, u32>::new();
-    let boost = r.states.values().map(|s| s.level).max().unwrap_or(0);
     // Start after the last successful edge per sender. Oldest blocked cargo arrives first.
     let mut indices: Vec<_> = (0..count).collect();
     for arrival in [false, true] {
@@ -225,7 +192,7 @@ pub(super) fn transport(f: &mut Dataflow, r: &mut R) {
                 let dest = if dst.role == "inlet" {
                     base
                 } else {
-                    f.get_block_inventory(b, INPUT).unwrap()
+                    dst.inventory(f, b, INPUT).unwrap()
                 };
                 let e = &mut r.net.edges[i];
                 e.left = e.left.saturating_sub(1);
@@ -238,40 +205,31 @@ pub(super) fn transport(f: &mut Dataflow, r: &mut R) {
                     }
                 }
             } else if e.cargo.is_none() {
-                let out = src.role == "outlet";
                 let budget = used.entry(a).or_default();
-                if *budget >= src.rate + if out { boost } else { 0 } {
+                if *budget >= src.rate {
                     continue;
                 }
-                let inv = if out {
-                    base
-                } else {
-                    f.get_block_inventory(a, if src.process.is_some() { OUTPUT } else { INPUT })
-                        .unwrap()
-                };
+                let inv = src
+                    .inventory(f, a, if src.process.is_some() { OUTPUT } else { INPUT })
+                    .unwrap();
                 let Some(stack) = f
-                    .get_item_page(inv)
+                    .get_inventory(inv)
                     .unwrap()
-                    .items
+                    .stacks
                     .iter()
-                    .filter(|s| {
-                        dst.accepts_item(s.archetype_id)
-                            && (!out || (Some(s.archetype_id) == state.filter && s.amount > state.reserve))
-                    })
+                    .filter(|s| dst.accepts_item(s.archetype_id))
                     .min_by_key(|s| r.item_priorities[s.archetype_id as usize])
                 else {
                     continue;
                 };
-                let item = Item { amount: 1, ..*stack };
-                let duration = if out || dst.role == "inlet" {
-                    (e.duration / (1 + boost)).max(1)
-                } else {
-                    e.duration
+                let item = ItemStack {
+                    amount: 1,
+                    ..*stack
                 };
                 if f.remove_item(inv, item).is_ok() {
                     let e = &mut r.net.edges[i];
                     e.cargo = Some(item);
-                    e.left = duration;
+                    e.left = e.duration;
                     *budget += 1;
                     r.states.get_mut(&a).unwrap().last_sent = e.id;
                 }
@@ -289,11 +247,11 @@ fn supplied(f: &Dataflow, r: &R) -> HashSet<u16> {
         for e in &r.net.edges {
             let src = def(f, r, e.from);
             let mut outputs = vec![];
-            if src.role == "outlet" {
-                outputs.extend(r.states[&e.from].filter);
-            }
             if let Some(p) = &src.process {
-                if p.take.iter().all(|s| reach.contains(&(e.from, s.archetype_id))) {
+                if p.take
+                    .iter()
+                    .all(|s| reach.contains(&(e.from, s.archetype_id)))
+                {
                     outputs.extend(p.give.iter().map(|s| s.archetype_id));
                 }
             }
@@ -337,9 +295,9 @@ fn free(f: &Dataflow, r: &R, kind: u16) -> Option<BlockId> {
         .min()
 }
 fn stock(f: &Dataflow) -> Stock {
-    f.get_item_page(f.base().unwrap())
+    f.get_inventory(crate::addon::inventory::global(f).unwrap())
         .unwrap()
-        .items
+        .stacks
         .iter()
         .map(|s| (s.archetype_id, s.amount))
         .collect()
@@ -348,7 +306,14 @@ fn title(f: &Dataflow, k: u16) -> &str {
     &f.get_item_archetype(k).unwrap().display_name
 }
 impl Plan {
-    fn expand(&mut self, f: &Dataflow, r: &R, auto: &HashSet<u16>, idx: usize, path: &mut Vec<usize>) -> Outcome {
+    fn expand(
+        &mut self,
+        f: &Dataflow,
+        r: &R,
+        auto: &HashSet<u16>,
+        idx: usize,
+        path: &mut Vec<usize>,
+    ) -> Result<(), &'static str> {
         if path.contains(&idx) || path.len() > 64 || self.steps.len() > 1024 {
             return Err("循環または工程過多");
         }
@@ -386,7 +351,9 @@ impl Plan {
                 let next = r
                     .recipes
                     .iter()
-                    .position(|q| !q.take.is_empty() && q.give.iter().any(|i| i.archetype_id == key))
+                    .position(|q| {
+                        !q.take.is_empty() && q.give.iter().any(|i| i.archetype_id == key)
+                    })
                     .ok_or("原料不足")?;
                 self.expand(f, r, auto, next, path)?;
                 for i in &r.recipes[next].give {
@@ -419,30 +386,53 @@ pub(crate) fn order(f: &mut Dataflow, i: i32) -> Outcome {
     let mut r = cell.borrow_mut().unwrap();
     if i < 0 {
         if let Some(j) = &r.net.job {
-            let changes = j
-                .held
-                .iter()
-                .filter(|(_, n)| **n > 0)
-                .map(|(&archetype_id, &amount)| ItemChange::Insert {
-                    inventory_id: f.base().unwrap(),
-                    item: Item { archetype_id, amount },
-                })
-                .collect::<Vec<_>>();
-            f.apply_item_changes(&changes).map_err(|_| "拠点満杯")?;
+            let base = crate::addon::inventory::global(f).unwrap();
+            let inventory = f.get_inventory(base).unwrap();
+            let limits = f.get_inventory_archetype(inventory.archetype_id).unwrap();
+            let mut variety = inventory.stacks.len();
+            for (&key, &amount) in &j.held {
+                if amount == 0 {
+                    continue;
+                }
+                let capacity = f.get_item_capacity(base, key).unwrap();
+                if capacity == limits.max_stack {
+                    variety += 1;
+                }
+                if amount > capacity || variety > limits.max_variety as usize {
+                    return Err(CommandError::Full("拠点満杯"));
+                }
+            }
+            for (&archetype_id, &amount) in &j.held {
+                if amount > 0 {
+                    f.insert_item(
+                        base,
+                        ItemStack {
+                            archetype_id,
+                            amount,
+                        },
+                    )
+                    .unwrap();
+                }
+            }
         }
         r.net.job = None;
         r.net.active = None;
         r.net.queue.pop_front();
         r.net.message.clear();
     } else {
+        if !valid(&r, i) {
+            return Err("無効なレシピ".into());
+        }
         plan(f, &r, i as usize, &supplied(f, &r))?;
         r.net.queue.push_back(i as usize);
     }
     Ok(())
 }
 pub(super) fn industry_tick(f: &mut Dataflow, r: &mut R) {
-    let Some(&idx) = r.net.queue.front() else { return };
-    let base = f.base().unwrap();
+    let Some(&idx) = r.net.queue.front() else {
+        return;
+    };
+    let base = crate::addon::inventory::global(f).unwrap();
     if r.net.job.is_none() {
         let auto = supplied(f, r);
         if auto.contains(&r.recipes[idx].give[0].archetype_id) {
@@ -475,16 +465,22 @@ pub(super) fn industry_tick(f: &mut Dataflow, r: &mut R) {
                 *produced.entry(s.archetype_id).or_default() += s.amount;
             }
         }
-        let changes = held
-            .iter()
-            .filter(|(_, n)| **n > 0)
-            .map(|(&archetype_id, &amount)| ItemChange::Remove {
-                inventory_id: base,
-                item: Item { archetype_id, amount },
-            })
-            .collect::<Vec<_>>();
-        if f.apply_item_changes(&changes).is_err() {
-            return;
+        for (&key, &amount) in &held {
+            if f.get_item_amount(base, key).unwrap() < amount {
+                return;
+            }
+        }
+        for (&archetype_id, &amount) in &held {
+            if amount > 0 {
+                f.remove_item(
+                    base,
+                    ItemStack {
+                        archetype_id,
+                        amount,
+                    },
+                )
+                .unwrap();
+            }
         }
         r.net.job = Some(Job {
             steps: p.steps,
@@ -507,7 +503,11 @@ pub(super) fn industry_tick(f: &mut Dataflow, r: &mut R) {
         }
         let j = r.net.job.as_mut().unwrap();
         j.left -= 1;
-        r.net.message = format!("{} 製造中  残り {} tick", title(f, p.give[0].archetype_id), j.left);
+        r.net.message = format!(
+            "{} 製造中  残り {} tick",
+            title(f, p.give[0].archetype_id),
+            j.left
+        );
         if j.left == 0 {
             for s in &p.take {
                 *j.held.get_mut(&s.archetype_id).unwrap() -= s.amount;
@@ -519,18 +519,33 @@ pub(super) fn industry_tick(f: &mut Dataflow, r: &mut R) {
             r.net.active = None;
         }
     } else {
-        let changes = j
-            .held
-            .iter()
-            .filter(|(_, n)| **n > 0)
-            .map(|(&archetype_id, &amount)| ItemChange::Insert {
-                inventory_id: base,
-                item: Item { archetype_id, amount },
-            })
-            .collect::<Vec<_>>();
-        if f.apply_item_changes(&changes).is_err() {
-            r.net.message = "納入待ち・拠点満杯".into();
-            return;
+        let inventory = f.get_inventory(base).unwrap();
+        let limits = f.get_inventory_archetype(inventory.archetype_id).unwrap();
+        let mut variety = inventory.stacks.len();
+        for (&key, &amount) in &j.held {
+            if amount == 0 {
+                continue;
+            }
+            let capacity = f.get_item_capacity(base, key).unwrap();
+            if capacity == limits.max_stack {
+                variety += 1;
+            }
+            if amount > capacity || variety > limits.max_variety as usize {
+                r.net.message = "納入待ち・拠点満杯".into();
+                return;
+            }
+        }
+        for (&archetype_id, &amount) in &j.held {
+            if amount > 0 {
+                f.insert_item(
+                    base,
+                    ItemStack {
+                        archetype_id,
+                        amount,
+                    },
+                )
+                .unwrap();
+            }
         }
         r.net.message = format!("{} 納入完了", title(f, r.recipes[idx].give[0].archetype_id));
         r.net.deliveries.extend(r.recipes[idx].give.iter().copied());
@@ -539,53 +554,86 @@ pub(super) fn industry_tick(f: &mut Dataflow, r: &mut R) {
     }
 }
 
-pub(crate) fn snapshot(f: &Dataflow, full: bool) -> VarDictionary {
+fn valid(r: &R, i: i32) -> bool {
+    r.recipes
+        .get(i as usize)
+        .is_some_and(|p| !p.take.is_empty() && !p.give.is_empty())
+}
+pub(crate) fn can_order(f: &Dataflow, i: i32) -> bool {
+    let c = f.find_resources::<R>().unwrap();
+    let r = c.borrow().unwrap();
+    valid(&r, i) && plan(f, &r, i as usize, &supplied(f, &r)).is_ok()
+}
+pub(crate) fn current(f: &Dataflow) -> Option<Gd<OrderInfo>> {
+    let c = f.find_resources::<R>().ok()?;
+    let r = c.borrow().ok()?;
+    let j = r.net.job.as_ref();
+    Some(OrderInfo::make(
+        *r.net.queue.front()? as i64,
+        j.is_some(),
+        j.and_then(|x| x.steps.front()).map_or(-1, |v| *v as i64),
+        j.map_or(0, |x| x.left as i64),
+        j.map_or(0, |x| x.steps.len() as i64),
+    ))
+}
+use crate::types::{LineInfo, OrderInfo, RecipeInfo, stacks};
+use godot::prelude::{Array, Gd};
+pub(crate) fn recipes(f: &Dataflow) -> Vec<Gd<RecipeInfo>> {
+    let c = f.find_resources::<R>().unwrap();
+    let r = c.borrow().unwrap();
+    r.recipes
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !p.take.is_empty())
+        .map(|(i, p)| {
+            RecipeInfo::make(
+                i as i64,
+                stacks(&p.take),
+                stacks(&p.give),
+                p.ticks as i64,
+                p.machine.map_or(-1, i64::from),
+            )
+        })
+        .collect()
+}
+pub(crate) fn drain_deliveries(f: &Dataflow) -> Vec<ItemStack> {
+    let c = f.find_resources::<R>().unwrap();
+    std::mem::take(&mut c.borrow_mut().unwrap().net.deliveries)
+}
+pub(crate) fn lines(f: &Dataflow, id: Option<i64>) -> Array<Gd<LineInfo>> {
+    let c = f.find_resources::<R>().unwrap();
+    let r = c.borrow().unwrap();
+    r.net
+        .edges
+        .iter()
+        .filter(|e| id.is_none_or(|i| i == e.id))
+        .map(|e| {
+            let path: PackedVector2Array = e
+                .path
+                .iter()
+                .map(|p| Vector2::new(p.x as f32 + 0.5, p.y as f32 + 0.5))
+                .collect();
+
+            LineInfo::make(
+                e.id,
+                path,
+                if e.cargo.is_some() {
+                    1. - e.left as f32 / e.duration as f32
+                } else {
+                    -1.
+                },
+                e.cargo.is_some() && e.left == 0,
+            )
+        })
+        .collect()
+}
+pub(crate) fn snapshot(f: &Dataflow) -> VarDictionary {
     let cell = f.find_resources::<R>().unwrap();
-    let mut r = cell.borrow_mut().unwrap();
-    let mut edges = VarArray::new();
-    let mut events = VarArray::new();
-    for e in &r.net.edges {
-        let path: PackedVector2Array = e
-            .path
-            .iter()
-            .map(|p| Vector2::new(p.x as f32 + 0.5, p.y as f32 + 0.5))
-            .collect();
-        edges.push(&vdict!{"id"=>e.id,"path"=>&path,"progress"=>if e.cargo.is_some(){1.-e.left as f32/e.duration as f32}else{-1.},"blocked"=>e.cargo.is_some()&&e.left==0});
-    }
-    if !full {
-        for s in r.net.deliveries.drain(..) {
-            events.push(&vdict! {"kind"=>s.archetype_id,"amount"=>s.amount,"craft"=>true});
-        }
-        for s in r.net.events.drain(..) {
-            events.push(&vdict! {"kind"=>s.archetype_id,"amount"=>s.amount});
-        }
-    }
-    let mut markers = VarDictionary::new();
-    for &id in r.states.keys() {
-        let b = f.get_block(id).unwrap();
-        let label = match r.definitions[&b.archetype_id].role.as_str() {
-            "inlet" => "入",
-            "outlet" => "出",
-            "warehouse" => "倉",
-            "storage" => "増",
-            "assembler" => "組",
-            _ => continue,
-        };
-        markers.set(Vector2i::new(b.coord.x, b.coord.y), label);
-    }
-    let mut result = vdict! {"edges"=>&edges,"events"=>&events,"markers"=>&markers};
-    if !full {
-        return result;
-    }
+    let r = cell.borrow().unwrap();
+    let mut result = VarDictionary::new();
     let auto = supplied(f, &r);
     let mut recipes = VarArray::new();
     let mut nodes = VarArray::new();
-    let mut carry = VarDictionary::new();
-    for (i, &n) in r.carry.iter().enumerate() {
-        if n > 0 {
-            carry.set(i as i32, n);
-        }
-    }
     for (idx, p) in r.recipes.iter().enumerate() {
         if p.take.is_empty() {
             continue;
@@ -597,7 +645,8 @@ pub(crate) fn snapshot(f: &Dataflow, full: bool) -> VarDictionary {
                 format!(
                     "{} {}/{}",
                     title(f, s.archetype_id),
-                    f.get_item_amount(f.base().unwrap(), s.archetype_id).unwrap(),
+                    f.get_item_amount(crate::addon::inventory::global(f).unwrap(), s.archetype_id)
+                        .unwrap(),
                     s.amount
                 )
             })
@@ -613,7 +662,10 @@ pub(crate) fn snapshot(f: &Dataflow, full: bool) -> VarDictionary {
                 "{} / {}   {} tick   {}",
                 x.score,
                 r.craft_limit,
-                x.steps.iter().map(|&i| r.recipes[i].ticks as u64).sum::<u64>(),
+                x.steps
+                    .iter()
+                    .map(|&i| r.recipes[i].ticks as u64)
+                    .sum::<u64>(),
                 x.detail
             ),
             Err(m) => m.to_string(),
@@ -634,16 +686,22 @@ pub(crate) fn snapshot(f: &Dataflow, full: bool) -> VarDictionary {
     let mut ids: Vec<_> = r.states.keys().copied().collect();
     ids.sort_unstable();
     for id in ids {
-        let s = &r.states[&id];
         let b = f.get_block(id).unwrap();
         let pos = Vector2i::new(b.coord.x, b.coord.y);
         let d = inspect(f, b.coord);
-        nodes.push(&vdict!{"pos"=>pos,"kind"=>b.archetype_id,"level"=>s.level,"filter"=>s.filter.map_or(-1,i32::from),"reserve"=>s.reserve,"status"=>&d.get("status").unwrap()});
+        nodes.push(&vdict! {"pos"=>pos,"kind"=>b.archetype_id,"status"=>&d.get("status").unwrap()});
     }
     result.set("recipes", &recipes);
     result.set("nodes", &nodes);
-    result.set("carry", &carry);
-    result.set("limit", limit(f, &r, None));
+    let base = f
+        .get_inventory(crate::addon::inventory::global(f).unwrap())
+        .unwrap();
+    result.set(
+        "limit",
+        f.get_inventory_archetype(base.archetype_id)
+            .unwrap()
+            .max_stack,
+    );
     result.set("message", r.net.message.as_str());
     result.set("orders", r.net.queue.len() as i32);
     let orders = r

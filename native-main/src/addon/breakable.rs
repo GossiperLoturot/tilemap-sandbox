@@ -5,33 +5,33 @@ use native_core::{Vec2, dataflow::*};
 #[derive(Clone)]
 pub(super) struct TileHarvest {
     pub replacement: u16,
-    pub drop: Option<Item>,
+    pub drop: Option<ItemStack>,
 }
 
 pub(super) struct BreakableResource {
     pub tiles: AHashMap<u16, TileHarvest>,
-    pub blocks: AHashMap<u16, Option<Item>>,
+    pub blocks: AHashMap<u16, Option<ItemStack>>,
 }
 
 impl Resource for BreakableResource {}
 
 pub struct BreakableSystem;
 impl BreakableSystem {
-    pub fn harvest(f: &mut Dataflow, mode: i32, p: Vec2) -> &'static str {
+    pub fn harvest(f: &mut Dataflow, mode: i32, p: Vec2) -> Result<(), super::CommandError> {
         let Some(s) = SelectionSystem::select(f, mode, p) else {
-            return "対象がありません";
+            return Err(super::CommandError::NotFound("対象がありません"));
         };
         let coord = (s.rect.min + s.rect.max) * 0.5;
         let scatter = matches!(s.target, Target::Block(..));
         let item = match &s.target {
             Target::Tile(_, info) => info.drop,
             Target::Block(_, item) => *item,
-            Target::View => return "採集できません",
+            Target::View => return Err("採集できません".into()),
         };
         // Reserve the drop before changing the terrain. Roll it back on rejection.
         let drop = if let Some(item) = item {
             let Ok(id) = ItemEntitySystem::spawn(f, coord, item) else {
-                return "生成できません";
+                return Err("生成できません".into());
             };
             Some(id)
         } else {
@@ -59,7 +59,7 @@ impl BreakableSystem {
             if let Some(id) = drop {
                 let _ = f.remove_entity(id);
             }
-            return "採集できません";
+            return Err("採集できません".into());
         }
 
         if scatter {
@@ -67,7 +67,7 @@ impl BreakableSystem {
         } else {
             let _ = ParticleSystem::spawn(f, coord);
         }
-        ""
+        Ok(())
     }
 }
 #[cfg(test)]
@@ -121,7 +121,16 @@ mod tests {
                 ],
             },
             item_storage: ItemStorageInfo {
+                inventories: vec![
+                    InventoryInfo {
+                        kind: ItemKind::Solid,
+                        max_variety: 32,
+                        max_stack: 64,
+                    };
+                    2
+                ],
                 items: vec![ItemInfo {
+                    kind: ItemKind::Solid,
                     display_name: String::new(),
                     description: String::new(),
                 }],
@@ -139,23 +148,41 @@ mod tests {
         f.insert_resources(PlayerResource::new(PlayerSettings {
             spawn: [0.0; 2],
             speed: 2.0,
-            max_variety: 32,
-            max_stack: 64,
-        })).unwrap();
-        f.insert_resources(ItemEntityResource::new(1, DropSettings {
-            attraction_radius: 2.0,
-            attraction_speed: 10.0,
-            pickup_radius: 0.5,
-        })).unwrap();
-        f.insert_resources(ParticleResource::new(2, ParticleSettings {
-            lifetime_seconds: 0.333,
-            scatter_density: 0.25,
-        })).unwrap();
+        }))
+        .unwrap();
+        f.insert_resources(crate::addon::inventory::InventoryResource::new(vec![]))
+            .unwrap();
+        f.insert_resources(ItemEntityResource::new(
+            1,
+            DropSettings {
+                attraction_radius: 2.0,
+                attraction_speed: 10.0,
+                pickup_radius: 0.5,
+            },
+        ))
+        .unwrap();
+        f.insert_resources(ParticleResource::new(
+            2,
+            ParticleSettings {
+                lifetime_seconds: 0.333,
+                scatter_density: 0.25,
+            },
+        ))
+        .unwrap();
         f.insert_resources(BreakableResource {
             tiles: AHashMap::new(),
-            blocks: [(0, Some(Item { archetype_id: 0, amount: 1 }))].into_iter().collect(),
-        }).unwrap();
-        f.insert_inventory(native_core::dataflow::Inventory { owner:native_core::dataflow::InventoryOwner::Base,max_variety:32,max_stack:64 }).unwrap();
+            blocks: [(
+                0,
+                Some(ItemStack {
+                    archetype_id: 0,
+                    amount: 1,
+                }),
+            )]
+            .into_iter()
+            .collect(),
+        })
+        .unwrap();
+        f.insert_inventories(InventoryOwner::Global, &[0]).unwrap();
         let player = f.insert_entity(Entity::default()).unwrap();
         let coord = core::IVec2::new(-40, 0);
         f.insert_block(Block {
@@ -165,7 +192,7 @@ mod tests {
         .unwrap();
         let bounds = hint_rect + coord.as_vec2();
         let center = (bounds.min + bounds.max) * 0.5;
-        assert_eq!(BreakableSystem::harvest(&mut f, 2, center), "");
+        assert_eq!(BreakableSystem::harvest(&mut f, 2, center), Ok(()));
         let particles = f.find_resources::<ParticleResource>().unwrap();
         let drops = f.find_resources::<ItemEntityResource>().unwrap();
         let effects: Vec<_> = particles
@@ -198,8 +225,12 @@ mod tests {
         assert!(f.get_entity(drop).is_err());
         assert!(particles.borrow().unwrap().particles.contains_key(&other));
         assert!(drops.borrow().unwrap().drops.is_empty());
+        let events = crate::addon::inventory::drain_events(&f);
+        assert_eq!(events.len(), 1);
+        assert_eq!((events[0].archetype_id, events[0].amount), (0, 1));
+        assert!(crate::addon::inventory::drain_events(&f).is_empty());
         assert_eq!(
-            f.get_item_amount(f.base().unwrap(), 0)
+            f.get_item_amount(crate::addon::inventory::global(&f).unwrap(), 0)
                 .unwrap(),
             1
         );

@@ -4,21 +4,22 @@ signal equipment(cell: Vector2i)
 signal notice(text: String)
 @onready var camera := get_viewport().get_camera_3d()
 var kind := -1
-enum Mode { NONE, TILE, BLOCK, ENTITY }
-var mode: int = Mode.NONE
+
+var mode: int = SelectionMode.NONE
 var footprint := Vector2i.ONE
 
 var placing_belt := false
 var points: Array[Vector2i] = []
 var edges: Array = []
-var markers := {}
 var effects: Array = []
 var laying = {}
 var package = load("res://images/package.webp")
-var shipped := {}
+var collected := {}
 var batch_time := 0.0
 
 func _ready():
+	Context.production.order_completed.connect(_on_delivery)
+	Context.inventory.item_collected.connect(_on_item_collected)
 	if package is Image:
 		package = ImageTexture.create_from_image(package)
 
@@ -36,25 +37,24 @@ func get_mouse_world_position() -> Vector2:
 func effect(action, pos, text = "", size = Vector2.ONE):
 	effects.append({"action":action, "pos":Vector2(pos), "size":Vector2(size), "text":text, "t":0.0})
 
+func _on_delivery(item_id: int, amount: int):
+	effect("notify", Context.player.get_position(), "納入完了 " + get_parent().names[item_id].title + " ×" + str(amount))
+
+func _on_item_collected(item_id: int, amount: int):
+	collected[item_id] = collected.get(item_id, 0) + amount
+
 func _process(delta):
-	var data = Context.industry(false)
-	if data.is_empty():
+	if not Context.is_open():
 		return
-	edges = data.edges
-	markers = data.markers
-	for row in data.events:
-		if row.get("craft",false):
-			effect("notify",Context.get_player_location(),"納入完了 " + get_parent().names[row.kind].title + " ×" + str(row.amount))
-			continue
-		shipped[row.kind] = shipped.get(row.kind,0) + row.amount
+	edges = Context.logistics.get_lines()
 	batch_time -= delta
-	if batch_time <= 0 and not shipped.is_empty():
-		var names = Context.get_item_catalog()
+	if batch_time <= 0 and not collected.is_empty():
+		var names = get_parent().names
 		var parts = []
-		for key in shipped:
-			parts.append(names[key].title + " ×" + str(shipped[key]))
-		effect("send", Context.get_player_location(), "発送 " + "  ".join(parts))
-		shipped.clear()
+		for key in collected:
+			parts.append(names[key].title + " ×" + str(collected[key]))
+		effect("send", Context.player.get_position(), "回収 " + "  ".join(parts))
+		collected.clear()
 		batch_time = 0.3
 	for fx in effects:
 		fx.t += delta / (0.5 if fx.action == "build" else 0.6)
@@ -62,31 +62,30 @@ func _process(delta):
 	queue_redraw()
 
 func route(end):
-	var path = PackedVector2Array()
+	var path: Array[Vector2i] = []
 	for p in points + [end]:
 		if not path.is_empty():
 			var last = path[-1]
 			if last.x != p.x and last.y != p.y:
-				path.append(Vector2(p.x,last.y))
-			if last == Vector2(p):
+				path.append(Vector2i(p.x,last.y))
+			if last == p:
 				continue
-		path.append(Vector2(p))
+		path.append(p)
 	return path
 
 func pipe_click(cell):
 	if points.is_empty():
-		var data = Context.inspect_block(cell)
-		if data.is_empty() or not get_parent().catalog[data.kind].output:
+		var data = Context.equipment.get_info(cell)
+		if data == null or not get_parent().catalog[data.block_type_id].output:
 			notice.emit("送り元を選択してください")
 			return
-	elif Context.has_equipment(cell):
-		var error = Context.connect_line(route(cell))
-		if error.is_empty():
-			var installed = Context.industry(true).edges.back()
-			laying[installed.id] = Time.get_ticks_msec()
+	elif Context.equipment.exists_at(cell):
+		var error = Context.logistics.connect_line(route(cell))
+		if error.success:
+			laying[error.line_id] = Time.get_ticks_msec()
 			points.clear()
 			effect("build",cell,"敷設完了")
-		notice.emit(error)
+		notice.emit(error.message)
 		return
 	points.append(cell)
 	notice.emit("曲がり点または送り先を選択   /   右クリックで1点戻る")
@@ -95,23 +94,23 @@ func _unhandled_input(event):
 	if not event is InputEventMouseButton or not event.pressed or event.button_index != MOUSE_BUTTON_LEFT:
 		return
 	var pos = get_mouse_world_position()
-	var cell = Vector2i(pos.floor())
+	var cell = Context.world.world_to_cell(pos)
 	if kind >= 0:
 		if placing_belt:
 			pipe_click(cell)
 			return
-		var error = Context.place_block(kind,cell)
-		if error.is_empty():
+		var error = Context.equipment.place(kind,cell)
+		if error.success:
 			effect("build",cell,"建築",footprint)
-		notice.emit(error)
-	elif mode in [Mode.NONE, Mode.BLOCK] and Context.has_equipment(cell):
+		notice.emit(error.message)
+	elif mode in [SelectionMode.NONE, SelectionMode.BLOCK] and Context.equipment.exists_at(cell):
 		equipment.emit(cell)
-	elif mode != Mode.NONE:
-		var target = Context.inspect_target(mode,pos)
-		if target.get("harvest",false):
-			notice.emit(Context.break_target(mode,pos))
+	elif mode != SelectionMode.NONE:
+		var target = Context.selection.inspect(mode,pos)
+		if target != null and target.harvestable:
+			notice.emit(Context.selection.harvest(mode,pos).message)
 		else:
-			notice.emit(target.get("title",""))
+			notice.emit(target.title if target != null else "")
 
 func world_to_screen(p: Vector2) -> Vector2:
 	return camera.unproject_position(Vector3(p.x,p.y,0))
@@ -159,7 +158,7 @@ func draw_effect(fx):
 		pos = box.position
 	elif fx.action != "notify":
 		if fx.action == "receive":
-			pos = world_to_screen(Context.get_player_location())
+			pos = world_to_screen(Context.player.get_position())
 			if t > 0.7:
 				for i in 8:
 					draw_circle(pos+Vector2.RIGHT.rotated(i*PI/4)*(t-0.7)*120,3,color)
@@ -171,21 +170,16 @@ func draw_effect(fx):
 func _draw():
 	for e in edges:
 		var path = e.path
-		if laying.has(e.id):
-			var t = (Time.get_ticks_msec()-laying[e.id])/500.0
+		if laying.has(e.line_id):
+			var t = (Time.get_ticks_msec()-laying[e.line_id])/500.0
 			if t >= 1:
-				laying.erase(e.id)
+				laying.erase(e.line_id)
 			else:
 				var stage = t*(path.size()-1)
 				var i = int(stage)
 				path = path.slice(0,i+2)
 				path[i+1] = path[i].lerp(path[i+1],stage-i)
 		draw_route(path,Color.TOMATO if e.blocked else Color.SKY_BLUE,e.progress)
-	for cell in markers:
-		var pos = world_to_screen(Vector2(cell) + Vector2(0.5,0.9))
-		if get_viewport_rect().has_point(pos):
-			draw_circle(pos,11,Color("162835"))
-			draw_string(ThemeDB.fallback_font,pos+Vector2(-7,5),markers[cell],HORIZONTAL_ALIGNMENT_LEFT,-1,14,Color.AQUAMARINE)
 	for fx in effects:
 		draw_effect(fx)
 	$Selection.hide()
@@ -199,18 +193,18 @@ func _draw():
 		end = start + Vector2(footprint)
 		if placing_belt:
 			if not points.is_empty():
-				var path = route(Vector2i(start))
-				for i in path.size():
-					path[i] += Vector2.ONE*0.5
+				var path = PackedVector2Array()
+				for cell in route(Vector2i(start)):
+					path.append(Context.world.get_cell_center(cell))
 				draw_route(path,tint,-1)
-		elif not Context.can_place_block(kind,Vector2i(start)):
+		elif not Context.equipment.can_place(kind,Vector2i(start)):
 			tint = Color.TOMATO
-	elif mode != Mode.NONE:
-		var data = Context.inspect_target(mode,pos)
-		if data.is_empty():
+	elif mode != SelectionMode.NONE:
+		var data = Context.selection.inspect(mode,pos)
+		if data == null:
 			return
-		start = data.min
-		end = data.max
+		start = data.rect.position
+		end = data.rect.end
 		$Selection.text = data.title
 		$Selection.position = get_local_mouse_position() + Vector2(16,12)
 		$Selection.show()

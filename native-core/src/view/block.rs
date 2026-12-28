@@ -81,8 +81,6 @@ pub struct BlockField {
 
 impl BlockField {
     const PAGE_CAPACITY: usize = 512;
-    const ATLAS_WIDTH: u32 = 1024;
-    const ATLAS_PADDING: u32 = 1;
     const COORD_BUFFER_WIDTH: usize = 1024;
     const BUFFER_LEN: usize = 1024;
 
@@ -145,8 +143,8 @@ impl BlockField {
             });
         }
         let atlas_output = image_atlas::image::create_atlas(&image_atlas::image::AtlasDescriptor {
-            size: Self::ATLAS_WIDTH,
-            mip: image_atlas::image::AtlasMipOption::NoMip(image_atlas::image::AtlasPadding::Padding(Self::ATLAS_PADDING)),
+            size: super::ATLAS_WIDTH,
+            mip: image_atlas::image::AtlasMipOption::NoMip(image_atlas::image::AtlasPadding::Padding(super::ATLAS_PADDING)),
             entries: &atlas_inputs,
             algorithm: image_atlas::image::AtlasAlgorithm::Offline,
         })
@@ -157,8 +155,8 @@ impl BlockField {
             let image = &texture.mip_maps[0];
 
             let image = godot::classes::Image::create_from_data(
-                Self::ATLAS_WIDTH as i32,
-                Self::ATLAS_WIDTH as i32,
+                super::ATLAS_WIDTH as i32,
+                super::ATLAS_WIDTH as i32,
                 false,
                 godot::classes::image::Format::RGBA8,
                 &godot::builtin::PackedByteArray::from(image.to_vec()),

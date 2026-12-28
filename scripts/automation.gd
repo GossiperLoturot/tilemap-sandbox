@@ -9,7 +9,7 @@ var equipment_ids: Array
 var equipment_buttons: Dictionary
 var equipment_labels: Dictionary
 var inventory_version := -1
-var player_items: Array = []
+var global_items: Array = []
 var terminal = PanelContainer.new()
 var rows = VBoxContainer.new()
 var tabs = TabBar.new()
@@ -24,10 +24,13 @@ var production_rows := {}
 var selected_cell: Variant = null
 
 func _ready():
-	catalog = Context.get_automation_catalog()
+	for entry in Context.catalog.get_blocks():
+		catalog[entry.block_type_id] = entry
 	equipment_ids = catalog.keys()
 	var icons = {}
-	var items = Context.get_item_catalog()
+	var items = {}
+	for item in Context.catalog.get_items():
+		items[item.item_id] = item
 	names = items
 	make_terminal()
 	hotbar.get_node("Inventory").text = "E  拠点管理"
@@ -48,22 +51,22 @@ func _ready():
 		button.focus_mode = Control.FOCUS_NONE
 		var shortcut := "%d   " % (i + 1) if i < 4 else ""
 		equipment_labels[id] = shortcut + info.title
-		button.pressed.connect(select_mode.bind(field.Mode.NONE, id))
+		button.pressed.connect(select_mode.bind(SelectionMode.NONE, id))
 		hotbar.add_child(button)
 		hotbar.move_child(button, i+1)
 		equipment_buttons[id] = button
-	for i in field.Mode.size():
+	for i in SelectionMode.COUNT:
 		$Modes.get_child(i).pressed.connect(select_mode.bind(i))
 	hotbar.get_node("Inventory").pressed.connect(toggle_inventory)
 	for window in [player_inventory, equipment_panel]:
-		window.closed.connect(select_mode.bind(field.Mode.NONE))
+		window.closed.connect(select_mode.bind(SelectionMode.NONE))
 		window.transfer.connect(move_stack.bind(window == player_inventory))
 	equipment_panel.enabled_changed.connect(set_equipment_enabled)
 	equipment_panel.dismantle.connect(dismantle)
 	field.notice.connect(_on_field_notice)
 	field.equipment.connect(open_equipment)
 	$Refresh.timeout.connect(refresh)
-	select_mode(field.Mode.NONE)
+	select_mode(SelectionMode.NONE)
 	refresh()
 	$Refresh.start()
 
@@ -73,11 +76,11 @@ func show_message(text):
 func select_mode(mode, kind = -1):
 	terminal.hide()
 	var belt = catalog.has(kind) and catalog[kind].belt
-	field.select_mode(mode, kind, catalog[kind].size if catalog.has(kind) else Vector2i.ONE, belt)
+	field.select_mode(mode, kind, catalog[kind].footprint if catalog.has(kind) else Vector2i.ONE, belt)
 	selected_cell = null
 	for window in [player_inventory, equipment_panel]:
 		window.hide()
-	for i in field.Mode.size():
+	for i in SelectionMode.COUNT:
 		$Modes.get_child(i).modulate = Color.AQUAMARINE if mode == i and kind < 0 else Color.WHITE
 	for id in equipment_buttons:
 		equipment_buttons[id].modulate = Color.AQUAMARINE if kind == id else Color.WHITE
@@ -90,25 +93,25 @@ func _unhandled_input(event):
 			KEY_1, KEY_2, KEY_3, KEY_4:
 				var index: int = event.keycode - KEY_1
 				if index < equipment_ids.size() and not equipment_buttons[equipment_ids[index]].disabled:
-					select_mode(field.Mode.NONE, equipment_ids[index])
+					select_mode(SelectionMode.NONE, equipment_ids[index])
 			KEY_E, KEY_I: toggle_inventory()
-			KEY_ESCAPE: select_mode(field.Mode.NONE)
+			KEY_ESCAPE: select_mode(SelectionMode.NONE)
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
 		if not field.points.is_empty():
 			field.points.pop_back()
 		else:
-			select_mode(field.Mode.NONE)
+			select_mode(SelectionMode.NONE)
 
 func toggle_inventory():
 	var closing = terminal.visible
-	select_mode(field.Mode.NONE)
+	select_mode(SelectionMode.NONE)
 	if not closing:
 		terminal.show()
 		feedback.text = ""
 		fill_terminal()
 
 func open_equipment(cell):
-	select_mode(field.Mode.NONE)
+	select_mode(SelectionMode.NONE)
 	selected_cell = cell
 	player_inventory.get_node("Body/Header/Title").text = "拠点在庫"
 	player_inventory.show()
@@ -118,19 +121,20 @@ func open_equipment(cell):
 func move_stack(slot, item_id, deposit):
 	var amount = 2147483647 if Input.is_key_pressed(KEY_SHIFT) else 1
 	if equipment_panel.visible:
-		show_message(Context.transfer_item(selected_cell, slot, item_id, amount, deposit))
+		var result := Context.inventory.deposit_to_equipment(selected_cell, slot, item_id, amount) if deposit else Context.inventory.withdraw_from_equipment(selected_cell, slot, item_id, amount)
+		show_message(result.message)
 	refresh()
 
 func set_equipment_enabled(enabled):
-	show_message(Context.set_block_enabled(selected_cell, enabled))
+	show_message(Context.equipment.set_enabled(selected_cell, enabled).message)
 	refresh()
 
 func dismantle():
-	var error = Context.remove_block(selected_cell)
-	if error.is_empty():
+	var error = Context.equipment.remove(selected_cell)
+	if error.success:
 		field.effect("send",selected_cell,"解体回収")
-		select_mode(field.Mode.NONE)
-	show_message(error)
+		select_mode(SelectionMode.NONE)
+	show_message(error.message)
 	refresh()
 
 func _on_field_notice(text: String):
@@ -138,32 +142,32 @@ func _on_field_notice(text: String):
 	refresh()
 
 func refresh():
-	if terminal.visible and tabs.current_tab in [3,4] and Time.get_ticks_msec() >= update_at:
+	if terminal.visible and tabs.current_tab in [1,2] and Time.get_ticks_msec() >= update_at:
 		update_at = Time.get_ticks_msec() + 250
-		var data = Context.industry(true)
-		if tabs.current_tab == 3 and is_instance_valid(current_order):
+		var data = Context.production.get_snapshot()
+		if tabs.current_tab == 1 and is_instance_valid(current_order):
 			queue_label.text = data.queue
-			current_order.text = "  注文 %d    %s" % [data.orders,data.message]
+			current_order.text = "  注文 %d    %s" % [data.order_count,data.message]
 			for recipe in data.recipes:
-				if production_rows.has(recipe.id):
-					var button = production_rows[recipe.id]
-					button.disabled = not recipe.ok
+				if production_rows.has(recipe.recipe_id):
+					var button = production_rows[recipe.recipe_id]
+					button.disabled = not recipe.can_start
 					button.text = recipe.label
-		if tabs.current_tab == 4:
-			for edge in data.edges:
-				if production_rows.has(edge.id):
-					production_rows[edge.id].text = edge_text(edge)
-			for node in data.nodes:
-				if production_rows.has(node.pos):
-					production_rows[node.pos].text = node_text(node)
-	var version := Context.get_base_inventory_version()
+		if tabs.current_tab == 2:
+			for edge in Context.logistics.get_lines():
+				if production_rows.has(edge.line_id):
+					production_rows[edge.line_id].text = edge_text(edge)
+			for node in data.equipment:
+				if production_rows.has(node.cell):
+					production_rows[node.cell].text = node_text(node)
+	var version := Context.inventory.get_global_version()
 	if version != inventory_version:
 		inventory_version = version
-		player_items = Context.get_base_inventory()
+		global_items = Context.inventory.get_global_items()
 		var amounts := {}
-		for item in player_items:
-			amounts[item.kind] = item.amount
-		if terminal.visible and tabs.current_tab == 2:
+		for item in global_items:
+			amounts[item.item_id] = item.amount
+		if terminal.visible and tabs.current_tab == 0:
 			for k in stock_labels:
 				stock_labels[k].text = "  %s   ×%d" % [names[k].title,amounts.get(k,0)]
 		for id in equipment_buttons:
@@ -172,18 +176,18 @@ func refresh():
 			button.text = " %s ×%d " % [equipment_labels[id], amount]
 			button.disabled = amount == 0
 	if field.kind >= 0 and equipment_buttons[field.kind].disabled:
-		select_mode(field.Mode.NONE)
+		select_mode(SelectionMode.NONE)
 	if not player_inventory.visible and not equipment_panel.visible:
 		return
 	var allow_deposit = false
 	if equipment_panel.visible:
-		var data = Context.inspect_block(selected_cell)
-		if data.is_empty():
-			select_mode(field.Mode.NONE)
+		var data = Context.equipment.get_info(selected_cell)
+		if data == null:
+			select_mode(SelectionMode.NONE)
 			return
-		equipment_panel.equipment(catalog[data.kind].title,data)
-		allow_deposit = not catalog[data.kind].role in ["warehouse","storage","inlet","outlet"] and data.slots.has(equipment_panel.InventorySlot.INPUT)
-	player_inventory.display(player_items, not allow_deposit)
+		equipment_panel.equipment(catalog[data.block_type_id].title,data)
+		allow_deposit = not catalog[data.block_type_id].role in ["warehouse","storage","inlet"] and data.slots.has(InventorySlot.INPUT)
+	player_inventory.display(global_items, not allow_deposit)
 
 func action(parent, text, callback):
 	var b = Button.new()
@@ -215,7 +219,7 @@ func make_terminal():
 	action(head,"更新",fill_terminal)
 	action(head,"閉じる  Esc",terminal.hide)
 	body.add_child(tabs)
-	for title in ["携帯品","補給","倉庫","製造","生産管理"]:
+	for title in ["インベントリ","製造","生産管理"]:
 		tabs.add_tab(title)
 	tabs.tab_changed.connect(func(_i): fill_terminal())
 	var scroll = ScrollContainer.new()
@@ -233,38 +237,22 @@ func row(text):
 	return line
 
 func done(error, success):
-	feedback.text = success if error.is_empty() else error
+	feedback.text = success if error.success else error.message
 	refresh()
 	fill_terminal()
 
 func amounts(items):
 	var result = {}
 	for item in items:
-		result[item.kind] = item.amount
+		result[item.item_id] = item.amount
 	return result
-
-func ship(key, number, send):
-	var before = amounts(Context.get_player_inventory()).get(key,0)
-	var error = Context.supply(key, int(number.value) if number is SpinBox else number, send)
-	var amount = abs(before - amounts(Context.get_player_inventory()).get(key,0))
-	var text = ("返送 " if send else "補給 ") + names[key].title + " ×" + str(amount)
-	if error.is_empty():
-		field.effect("send" if send else "receive", Context.get_player_location(),text)
-	done(error,text)
-
-func quantity(parent, maximum, value):
-	var input = SpinBox.new()
-	input.max_value = maximum
-	input.value = value
-	parent.add_child(input)
-	return input
 
 func edge_text(edge):
 	var state = "詰まり" if edge.blocked else ("搬送中" if edge.progress >= 0 else "待機")
-	return "  配管 #%d   %s → %s   %s" % [edge.id,edge.path[0].floor(),edge.path[-1].floor(),state]
+	return "  配管 #%d   %s → %s   %s" % [edge.line_id,edge.path[0].floor(),edge.path[-1].floor(),state]
 
 func node_text(node):
-	return "  %s   %s   %s" % [catalog[node.kind].title,node.pos,node.status]
+	return "  %s   %s   %s" % [catalog[node.block_type_id].title,node.cell,node.status]
 
 func fill_terminal():
 	production_rows.clear()
@@ -272,65 +260,35 @@ func fill_terminal():
 	for child in rows.get_children():
 		rows.remove_child(child)
 		child.queue_free()
-	var data = Context.industry(true)
-	var bag = amounts(Context.get_player_inventory())
-	var stock = amounts(Context.get_base_inventory())
+	var data = Context.production.get_snapshot()
+	var stock = amounts(Context.inventory.get_global_items())
 	match tabs.current_tab:
-		0,1:
-			var sending = tabs.current_tab == 0
-			row("余った消耗品を拠点へ返送できます" if sending else "拠点に消耗品を発注します")
-			for k in data.carry:
-				var line = row("%s    携帯 %d / %d    拠点 %d" % [names[k].title,bag.get(k,0),data.carry[k],stock.get(k,0)])
-				var n = quantity(line,data.carry[k],1)
-				action(line,"返送" if sending else "補給",ship.bind(k,n,sending))
-				action(line,"全返送" if sending else "全補充",ship.bind(k,data.carry[k],sending))
-		2:
-			row("品目ごとの上限  %d    /    倉庫に隣接して増築できます" % data.limit)
-			for node in data.nodes:
-				var info = catalog[node.kind]
-				if info.role == "warehouse":
-					var line = row("倉庫 %s  Lv.%d" % [node.pos,node.level+1])
-					action(line,"強化  保管ユニット ×1",upgrade.bind(node.pos))
-				if info.role == "outlet":
-					var line = row("搬出口 %s  最低備蓄" % [node.pos])
-					var n = quantity(line,data.limit,node.reserve)
-					var pick = OptionButton.new()
-					line.add_child(pick)
-					for k in names:
-						pick.add_item(names[k].title,k)
-					pick.select(pick.get_item_index(node.filter))
-					action(line,"設定",configure.bind(node.pos,pick,n))
+		0:
+			row("品目ごとの上限  %d" % data.stack_limit)
 			for k in names:
 				stock_labels[k] = row("%s   ×%d" % [names[k].title,stock.get(k,0)]).get_child(0)
-		3:
-			var line = row("注文 %d    %s" % [data.orders,data.message])
+		1:
+			var line = row("注文 %d    %s" % [data.order_count,data.message])
 			current_order = line.get_child(0)
 			queue_label = label(rows,data.queue)
 			queue_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			if data.orders:
+			if data.order_count:
 				action(line,"先頭を取消",request.bind(-1))
 			for recipe in data.recipes:
-				var b = action(rows,recipe.label,request.bind(recipe.id))
-				production_rows[recipe.id] = b
-				b.disabled = not recipe.ok
+				var b = action(rows,recipe.label,request.bind(recipe.recipe_id))
+				production_rows[recipe.recipe_id] = b
+				b.disabled = not recipe.can_start
 				b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		4:
-			for node in data.nodes:
-				production_rows[node.pos] = row(node_text(node)).get_child(0)
-			for edge in data.edges:
+		2:
+			for node in data.equipment:
+				production_rows[node.cell] = row(node_text(node)).get_child(0)
+			for edge in Context.logistics.get_lines():
 				var line = row(edge_text(edge))
-				production_rows[edge.id] = line.get_child(0)
-				action(line,"撤去",disconnect_line.bind(edge.id))
+				production_rows[edge.line_id] = line.get_child(0)
+				action(line,"撤去",disconnect_line.bind(edge.line_id))
 
 func disconnect_line(id):
-	done(Context.remove_line(id),"配管を回収しました")
+	done(Context.logistics.remove_line(id),"配管を回収しました")
 
 func request(id):
-	done(Context.manufacture(id),"注文を取り消しました" if id < 0 else "製造を発注しました")
-
-func upgrade(pos):
-	done(Context.setup(pos,0,0),"倉庫を強化しました")
-
-func configure(pos,pick,n):
-	if pick.selected >= 0:
-		done(Context.setup(pos,pick.get_selected_id(),int(n.value)),"搬出口を設定しました")
+	done(Context.production.cancel_order() if id < 0 else Context.production.start_order(id),"注文を取り消しました" if id < 0 else "製造を発注しました")

@@ -4,7 +4,7 @@ signal closed
 signal transfer(slot: int, item: int)
 signal enabled_changed(enabled: bool)
 signal dismantle
-enum InventorySlot { INPUT, PROCESSING, OUTPUT }
+
 var enabled := true
 var current_kind := -1
 
@@ -38,8 +38,8 @@ func equipment(title, data):
 	enabled = data.enabled
 	$Body/Header/Title.text = title + "  ·  " + data.status
 	$Body/Actions/Toggle.text = "停止" if enabled else "再開"
-	if current_kind != data.kind:
-		current_kind = data.kind
+	if current_kind != data.block_type_id:
+		current_kind = data.block_type_id
 		configure_equipment(data)
 	$Body/Progress.value = data.elapsed
 	for i in data.slots:
@@ -49,7 +49,7 @@ func configure_equipment(data):
 	$Body/Progress.visible = data.ticks > 0
 	$Body/Progress.max_value = max(1,data.ticks)
 	$Body/Label0.text = "入力" if data.ticks else "保管"
-	for i in InventorySlot.size():
+	for i in InventorySlot.COUNT:
 		var container = get_node("Body/Slots%d" % i)
 		container.visible = data.slots.has(i)
 		get_node("Body/Label%d" % i).visible = container.visible

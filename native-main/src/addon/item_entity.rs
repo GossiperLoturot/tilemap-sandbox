@@ -13,7 +13,7 @@ pub(super) struct DropSettings {
 pub(super) struct ItemEntityResource {
     settings: DropSettings,
     pub(super) archetype_id: u16,
-    pub(super) drops: AHashMap<EntityId, Item>,
+    pub(super) drops: AHashMap<EntityId, ItemStack>,
 }
 
 impl Resource for ItemEntityResource {}
@@ -42,7 +42,11 @@ impl EventHandler<EntityId> for ItemEntityEventHandler {
 
 pub struct ItemEntitySystem;
 impl ItemEntitySystem {
-    pub(super) fn spawn(flow: &mut Dataflow, coord: Vec2, item: Item) -> Result<EntityId, DataflowError> {
+    pub(super) fn spawn(
+        flow: &mut Dataflow,
+        coord: Vec2,
+        item: ItemStack,
+    ) -> Result<EntityId, DataflowError> {
         let cell = flow.find_resources::<ItemEntityResource>()?;
         let mut resource = cell.borrow_mut()?;
         let id = flow.insert_entity(Entity {
@@ -60,7 +64,10 @@ impl ItemEntitySystem {
         if cell.borrow().unwrap().drops.is_empty() {
             return;
         }
-        let (Some(position), Some(bag)) = (PlayerSystem::location(flow), flow.base()) else {
+        let (Some(position), Some(bag)) = (
+            PlayerSystem::location(flow),
+            crate::addon::inventory::global(flow),
+        ) else {
             return;
         };
         let settings = cell.borrow().unwrap().settings;
@@ -73,17 +80,20 @@ impl ItemEntitySystem {
                 .collect()
         };
         for id in candidates {
-            let Ok(entity) = flow.get_entity(id) else { continue };
+            let Ok(entity) = flow.get_entity(id) else {
+                continue;
+            };
             if entity.coord.distance_squared(position) > settings.attraction_radius.powi(2) {
                 continue;
             }
-            let next = entity
-                .coord
-                .lerp(position, (delta_secs * settings.attraction_speed).clamp(0., 1.));
+            let next = entity.coord.lerp(
+                position,
+                (delta_secs * settings.attraction_speed).clamp(0., 1.),
+            );
             if next.distance_squared(position) < settings.pickup_radius.powi(2) {
                 let item = cell.borrow().unwrap().drops[&id];
                 let capacity = flow.get_item_capacity(bag, item.archetype_id).unwrap_or(0);
-                let collected = Item {
+                let collected = ItemStack {
                     amount: item.amount.min(capacity),
                     ..item
                 };
@@ -91,12 +101,17 @@ impl ItemEntitySystem {
                     continue;
                 }
                 if collected.amount < item.amount {
-                    cell.borrow_mut().unwrap().drops.get_mut(&id).unwrap().amount -= collected.amount;
+                    cell.borrow_mut()
+                        .unwrap()
+                        .drops
+                        .get_mut(&id)
+                        .unwrap()
+                        .amount -= collected.amount;
                 } else if flow.remove_entity(id).is_err() {
                     flow.remove_item(bag, collected).unwrap();
                     continue;
                 }
-                super::automation::shipped(flow, collected);
+                super::inventory::collected(flow, collected);
             } else {
                 let _ = flow.move_entity(id, next);
             }
@@ -106,17 +121,24 @@ impl ItemEntitySystem {
 pub(super) fn recover(f: &mut Dataflow, id: native_core::dataflow::EntityId) {
     let cell = f.find_resources::<ItemEntityResource>().unwrap();
     let item = cell.borrow().unwrap().drops[&id];
-    let bag = f.base().unwrap();
-    let amount = item.amount.min(f.get_item_capacity(bag, item.archetype_id).unwrap());
+    let bag = crate::addon::inventory::global(f).unwrap();
+    let amount = item
+        .amount
+        .min(f.get_item_capacity(bag, item.archetype_id).unwrap());
     if amount == 0 {
         return;
     }
-    let part = Item { amount, ..item };
+    let part = ItemStack { amount, ..item };
     if f.insert_item(bag, part).is_err() {
         return;
     }
     if amount < item.amount {
-        cell.borrow_mut().unwrap().drops.get_mut(&id).unwrap().amount -= amount;
+        cell.borrow_mut()
+            .unwrap()
+            .drops
+            .get_mut(&id)
+            .unwrap()
+            .amount -= amount;
     } else if f.remove_entity(id).is_err() {
         f.remove_item(bag, part).unwrap();
     }

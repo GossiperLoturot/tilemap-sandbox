@@ -1,6 +1,4 @@
 craft_limit = 100
-warehouse_capacity = 128
-storage_capacity = 64
 ticks_per_cell = 4
 
 # Content IDs are shared across all kinds. Arrays preserve registration and display order.
@@ -9,7 +7,6 @@ starting_items = [
     { item = "demo:warehouse_item", amount = 2 },
     { item = "demo:storage_item", amount = 2 },
     { item = "demo:inlet_item", amount = 2 },
-    { item = "demo:outlet_item", amount = 2 },
     { item = "demo:assembler_item", amount = 2 },
     { item = "demo:potion", amount = 12 },
     { item = "demo:miner_item", amount = 1 },
@@ -114,7 +111,7 @@ rendering_rect = [[-0.75, 0.0], [0.75, 2.25]]
 collision_rect = [[-0.4, 0.1], [0.4, 0.9]]
 y_sorting = true
 sprites = [{ images = ["res://images/player_idle0.webp", "res://images/player_idle1.webp"], step_tick = 24, loop = true }, { images = ["res://images/player_idle0r.webp", "res://images/player_idle1r.webp"], step_tick = 24, loop = true }, { images = ["res://images/player_idle0.webp", "res://images/player_walk0.webp", "res://images/player_idle1.webp", "res://images/player_walk1.webp"], step_tick = 6, loop = true }, { images = ["res://images/player_idle0r.webp", "res://images/player_walk0r.webp", "res://images/player_idle1r.webp", "res://images/player_walk1r.webp"], step_tick = 6, loop = true }]
-behavior = { kind = "player", spawn = [0.0, 0.0], speed = 2.0, max_variety = 32, max_stack = 64 }
+behavior = { kind = "player", spawn = [0.0, 0.0], speed = 2.0 }
 
 [[entities]]
 id = "entity_pig"
@@ -333,20 +330,6 @@ display_name = "搬入口"
 icon = "res://images/equipment_belt.png"
 
 [[blocks]]
-id = "demo:outlet"
-display_name = "搬出口"
-size = [1, 1]
-rendering_rect = [[0.0,0.0],[1.0,1.0]]
-collision_rect = [[0.0,0.0],[1.0,1.0]]
-sprites = [{ images = ["res://images/equipment_belt.png"] }]
-automation = { role = "outlet", item = "demo:outlet_item", max_variety = 4, max_stack = 64, rate = 1, output = true }
-
-[[items]]
-id = "demo:outlet_item"
-display_name = "搬出口"
-icon = "res://images/equipment_belt.png"
-
-[[blocks]]
 id = "demo:assembler"
 display_name = "組立機"
 size = [1, 1]
@@ -368,7 +351,6 @@ icon = "res://images/package.webp"
 [[items]]
 id = "demo:potion"
 display_name = "回復薬"
-carry_limit = 10
 icon = "res://images/package.webp"
 
 [[recipes]]
@@ -433,14 +415,6 @@ craft_score = 20
 ticks = 60
 take = [{item="item_wood",amount=2}]
 give = [{item="demo:inlet_item",amount=1}]
-
-[[recipes]]
-id = "build_outlet"
-craft_score = 20
-
-ticks = 60
-take = [{item="item_wood",amount=2}]
-give = [{item="demo:outlet_item",amount=1}]
 
 [[recipes]]
 id = "build_assembler"
