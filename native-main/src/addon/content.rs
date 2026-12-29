@@ -3,7 +3,8 @@ use godot::prelude::*;
 use native_core as core;
 
 use crate::addon::{
-    animal, breakable, generator, industry, inventory, item_entity, particle, player,
+    animal, breakable, crafting, equipment, generator, inventory, item_entity, logistics, particle,
+    player,
 };
 
 const PATH: &str = "res://content/world.toml";
@@ -177,7 +178,9 @@ type Ids<'a> = ahash::AHashMap<&'a str, (Kind, u16)>;
 struct Resolved {
     inventories: Vec<(String, core::InventoryInfo)>,
     generators: Vec<Box<dyn generator::Generator>>,
-    automation: industry::AutomationResource,
+    equipment: equipment::EquipmentResource,
+    logistics: logistics::LogisticsResource,
+    crafting: crafting::CraftingResource,
     inventory: inventory::InventoryResource,
     harvest: breakable::BreakableResource,
     player: (u16, player::PlayerSettings),
@@ -188,8 +191,14 @@ struct Resolved {
 
 pub fn load_builder() -> Result<core::ContextBuilder> {
     let load = || {
-        let mut file = godot::classes::FileAccess::open(PATH, godot::classes::file_access::ModeFlags::READ)
-            .ok_or_else(|| format!("open failed ({:?})", godot::classes::FileAccess::get_open_error()))?;
+        let mut file =
+            godot::classes::FileAccess::open(PATH, godot::classes::file_access::ModeFlags::READ)
+                .ok_or_else(|| {
+                    format!(
+                        "open failed ({:?})",
+                        godot::classes::FileAccess::get_open_error()
+                    )
+                })?;
         let length = i64::try_from(file.get_length()).map_err(|err| err.to_string())?;
         let bytes = file.get_buffer(length);
         require(
@@ -288,7 +297,7 @@ impl Content {
                 );
             }
             if let Some(settings) = &block.automation {
-                // Global and player inventories occupy the first two entries.
+                // Global inventory occupies the first entry.
                 let inventory_archetype_id = u16::try_from(catalog.len() + 1)
                     .map_err(|_| "too many inventory archetypes")?;
                 let info = settings.resolve(
@@ -401,14 +410,9 @@ impl Content {
             self.ticks_per_cell > 0 && self.craft_limit > 0,
             "invalid industry settings",
         )?;
-        let automation = industry::AutomationResource::new(
-            self.craft_limit,
-            self.ticks_per_cell,
-            catalog,
-            definitions,
-            item_priorities,
-            recipes,
-        );
+        let equipment = equipment::EquipmentResource::new(catalog, definitions);
+        let logistics = logistics::LogisticsResource::new(self.ticks_per_cell, item_priorities);
+        let crafting = crafting::CraftingResource::new(self.craft_limit, recipes);
         let mut inventories = vec![(
             "inventory_global".to_owned(),
             core::InventoryInfo {
@@ -417,8 +421,8 @@ impl Content {
                 max_stack: 64,
             },
         )];
-        for (id, _) in automation.catalog() {
-            let info = &automation.definitions()[id];
+        for (id, _) in equipment.catalog() {
+            let info = &equipment.definitions()[id];
             let name = format!("inventory_block:{}", self.blocks[*id as usize].id);
             inventories.push((
                 name,
@@ -438,7 +442,9 @@ impl Content {
         Ok(Resolved {
             inventories,
             generators,
-            automation,
+            equipment,
+            logistics,
+            crafting,
             inventory: inventory::InventoryResource::new(entries),
             harvest: breakable::BreakableResource::new(harvest_tiles, harvest_blocks),
             player,
@@ -464,7 +470,7 @@ impl Content {
         for block in self.blocks {
             let sprites = load_sprites(&block.id, block.sprites)?;
             let event_handler = if block.automation.is_some() {
-                core::EventHandler::new(industry::AutomationEventHandler)
+                core::EventHandler::new(equipment::EquipmentEventHandler)
             } else {
                 core::EventHandler::default()
             };
@@ -486,8 +492,12 @@ impl Content {
                 Some(Behavior::Wander(settings)) => {
                     core::EventHandler::new(animal::AnimalEventHandler(settings))
                 }
-                Some(Behavior::ItemDrop(_)) => core::EventHandler::new(item_entity::ItemEntityEventHandler),
-                Some(Behavior::BreakParticle(_)) => core::EventHandler::new(particle::ParticleEventHandler),
+                Some(Behavior::ItemDrop(_)) => {
+                    core::EventHandler::new(item_entity::ItemEntityEventHandler)
+                }
+                Some(Behavior::BreakParticle(_)) => {
+                    core::EventHandler::new(particle::ParticleEventHandler)
+                }
                 None => core::EventHandler::default(),
             };
             builder.add_entity(entity.id, move |_| core::EntityInfo {
@@ -504,7 +514,8 @@ impl Content {
             let icon = try_load::<godot::classes::Resource>(&item.icon)
                 .map_err(|err| format!("{}: cannot load icon {}: {err}", item.id, item.icon))?;
             require(
-                icon.clone().try_cast::<godot::classes::Image>().is_ok() || icon.try_cast::<godot::classes::Texture2D>().is_ok(),
+                icon.clone().try_cast::<godot::classes::Image>().is_ok()
+                    || icon.try_cast::<godot::classes::Texture2D>().is_ok(),
                 format_args!(
                     "{}: icon {} must be an Image or Texture2D",
                     item.id, item.icon
@@ -520,7 +531,9 @@ impl Content {
         let Resolved {
             inventories,
             generators,
-            automation,
+            equipment,
+            logistics,
+            crafting,
             inventory,
             harvest,
             player,
@@ -532,7 +545,9 @@ impl Content {
             builder.add_inventory(name, move |_| inventory);
         }
         builder.add_resource(move |_| generator::GeneratorResource::new(generators));
-        builder.add_resource(move |_| automation);
+        builder.add_resource(move |_| equipment);
+        builder.add_resource(move |_| logistics);
+        builder.add_resource(move |_| crafting);
         builder.add_resource(move |_| inventory);
         builder.add_resource(move |_| inventory::StartingItems(starting_items));
         builder.add_resource(move |_| harvest);
@@ -548,7 +563,7 @@ impl Content {
 }
 
 impl RecipeDef {
-    fn resolve(&self, ids: &Ids<'_>) -> Result<industry::ProcessInfo> {
+    fn resolve(&self, ids: &Ids<'_>) -> Result<crafting::Recipe> {
         require(
             self.ticks > 0 && !self.give.is_empty(),
             format_args!(
@@ -574,7 +589,7 @@ impl RecipeDef {
                 self.id
             ),
         )?;
-        Ok(industry::ProcessInfo {
+        Ok(crafting::Recipe {
             score: self.craft_score,
             machine: self
                 .required_machine
@@ -592,11 +607,11 @@ impl AutomationDef {
     fn resolve(
         &self,
         ids: &Ids<'_>,
-        recipes: &[industry::ProcessInfo],
+        recipes: &[crafting::Recipe],
         owner: &str,
         size: [i32; 2],
         inventory_archetype_id: u16,
-    ) -> Result<industry::AutomationInfo> {
+    ) -> Result<equipment::EquipmentInfo> {
         require(
             matches!(self.role.as_str(), "" | "inlet" | "assembler"),
             format_args!("{owner}: unknown role"),
@@ -605,7 +620,8 @@ impl AutomationDef {
             .recipe
             .as_deref()
             .map(|key| {
-                lookup(ids, key, Kind::Recipe, owner).map(|id| recipes[usize::from(id)].clone())
+                lookup(ids, key, Kind::Recipe, owner)
+                    .map(|id| recipes[usize::from(id)].to_process())
             })
             .transpose()?;
         require(
@@ -615,7 +631,7 @@ impl AutomationDef {
                     .is_some_and(|recipe| recipe.take.is_empty()),
             format_args!("{owner}: an input port requires an input inventory"),
         )?;
-        let info = industry::AutomationInfo {
+        let info = equipment::EquipmentInfo {
             inventory_archetype_id,
             role: self.role.clone(),
             belt: self.belt,
@@ -838,7 +854,9 @@ fn load_sprites(id: &str, sprites: Vec<SpriteDef>) -> Result<Vec<core::SpriteInf
 pub fn automation_test_content() -> (
     Vec<String>,
     Vec<String>,
-    industry::AutomationResource,
+    equipment::EquipmentResource,
+    logistics::LogisticsResource,
+    crafting::CraftingResource,
     Vec<core::dataflow::InventoryInfo>,
 ) {
     let mut content = Content::parse(STANDARD).unwrap();
@@ -864,7 +882,14 @@ pub fn automation_test_content() -> (
             max_stack: info.max_stack,
         })
         .collect();
-    (blocks, items, resolved.automation, inventories)
+    (
+        blocks,
+        items,
+        resolved.equipment,
+        resolved.logistics,
+        resolved.crafting,
+        inventories,
+    )
 }
 
 #[cfg(test)]
@@ -894,7 +919,7 @@ mod tests {
         let content = content::Content::parse(content::STANDARD).unwrap();
         let resolved = content.resolve().unwrap();
         assert_eq!(resolved.generators.len(), 8);
-        assert_eq!(resolved.automation.catalog().len(), 6);
+        assert_eq!(resolved.equipment.catalog().len(), 6);
         assert_eq!(resolved.harvest.tiles().len(), 1);
         assert_eq!(resolved.harvest.blocks().len(), 5);
         assert_eq!(resolved.inventory.entries().len(), 14);

@@ -2,12 +2,184 @@ use glam::*;
 use godot::prelude::*;
 use native_core as core;
 
-use crate::addon::{CommandError, industry, inventory, item_entity};
+use crate::addon::{CommandError, inventory, item_entity, logistics};
+use crate::types;
 
 type Outcome = Result<(), CommandError>;
 
+pub const INPUT: u16 = types::InventorySlot::INPUT as u16;
+pub const PROCESSING: u16 = types::InventorySlot::PROCESSING as u16;
+pub const OUTPUT: u16 = types::InventorySlot::OUTPUT as u16;
+
+#[derive(Clone)]
+pub struct ProcessInfo {
+    pub ticks: u32,
+    pub take: Vec<core::dataflow::ItemStack>,
+    pub give: Vec<core::dataflow::ItemStack>,
+}
+
+pub struct EquipmentInfo {
+    pub inventory_archetype_id: u16,
+    pub role: String,
+    pub belt: bool,
+    pub item_id: u16,
+    pub input: bool,
+    pub output: bool,
+    pub process: Option<ProcessInfo>,
+    pub max_variety: u32,
+    pub max_stack: u32,
+    pub rate: u32,
+}
+
+impl EquipmentInfo {
+    // UI roles are stable even for machines with only an output inventory.
+    pub fn inventory_roles(&self) -> &'static [u16] {
+        match &self.process {
+            None => &[INPUT],
+            Some(recipe) if recipe.take.is_empty() => &[OUTPUT],
+            Some(_) => &[INPUT, PROCESSING, OUTPUT],
+        }
+    }
+
+    pub fn inventory(
+        &self,
+        flow: &core::dataflow::Dataflow,
+        id: core::dataflow::BlockId,
+        role: u16,
+    ) -> Option<core::dataflow::InventoryId> {
+        let slot = self.inventory_roles().iter().position(|&r| r == role)?;
+        flow.get_block_inventory(id, slot as u16)
+    }
+
+    pub fn accepts_item(&self, item_id: u16) -> bool {
+        self.process
+            .as_ref()
+            .is_none_or(|recipe| recipe.take.iter().any(|item| item.archetype_id == item_id))
+    }
+
+    pub fn is_valid(&self, size: IVec2) -> bool {
+        if self.belt
+            && (size != IVec2::ONE || !self.input || !self.output || self.process.is_some())
+        {
+            return false;
+        }
+        if self.rate == 0 || self.max_stack == 0 || self.max_variety == 0 {
+            return false;
+        }
+        let Some(recipe) = &self.process else {
+            return true;
+        };
+        recipe.take.len() + recipe.give.len() <= self.max_variety as usize
+            && recipe
+                .take
+                .iter()
+                .chain(&recipe.give)
+                .all(|item| item.amount <= self.max_stack)
+    }
+}
+
+#[derive(Default)]
+pub struct EquipmentState {
+    pub elapsed: u32,
+    pub stop_requested: bool,
+}
+
+pub struct EquipmentResource {
+    catalog: Vec<(u16, String)>,
+    definitions: ahash::AHashMap<u16, EquipmentInfo>,
+    states: ahash::AHashMap<core::dataflow::BlockId, EquipmentState>,
+}
+
+impl core::dataflow::Resource for EquipmentResource {}
+
+impl EquipmentResource {
+    pub fn new(
+        catalog: Vec<(u16, String)>,
+        definitions: ahash::AHashMap<u16, EquipmentInfo>,
+    ) -> Self {
+        Self {
+            catalog,
+            definitions,
+            states: ahash::AHashMap::new(),
+        }
+    }
+
+    pub fn catalog(&self) -> &[(u16, String)] {
+        &self.catalog
+    }
+
+    pub fn definitions(&self) -> &ahash::AHashMap<u16, EquipmentInfo> {
+        &self.definitions
+    }
+
+    pub fn definition(&self, kind: u16) -> Option<&EquipmentInfo> {
+        self.definitions.get(&kind)
+    }
+
+    pub fn states(&self) -> &ahash::AHashMap<core::dataflow::BlockId, EquipmentState> {
+        &self.states
+    }
+
+    pub fn definition_and_state_mut(
+        &mut self,
+        kind: u16,
+        id: core::dataflow::BlockId,
+    ) -> Option<(&EquipmentInfo, &mut EquipmentState)> {
+        let info = self.definitions.get(&kind)?;
+        let state = self.states.get_mut(&id)?;
+        Some((info, state))
+    }
+
+    #[cfg(test)]
+    pub fn definitions_mut(&mut self) -> &mut ahash::AHashMap<u16, EquipmentInfo> {
+        &mut self.definitions
+    }
+}
+
+pub struct EquipmentEventHandler;
+
+impl core::dataflow::EventHandler<core::dataflow::BlockId> for EquipmentEventHandler {
+    fn on_insert(&self, flow: &mut core::dataflow::Dataflow, id: core::dataflow::BlockId) {
+        let cell = flow.find_resources::<EquipmentResource>().unwrap();
+        let mut resource = cell.borrow_mut().unwrap();
+        let info = &resource.definitions[&flow.get_block(id).unwrap().archetype_id];
+        let ids = [info.inventory_archetype_id; 3];
+        flow.insert_inventories(
+            core::dataflow::InventoryOwner::Block(id),
+            &ids[..info.inventory_roles().len()],
+        )
+        .unwrap();
+        resource.states.insert(id, EquipmentState::default());
+    }
+
+    fn on_remove(&self, flow: &mut core::dataflow::Dataflow, id: core::dataflow::BlockId) {
+        let cell = flow.find_resources::<EquipmentResource>().unwrap();
+        cell.borrow_mut().unwrap().states.remove(&id);
+        if let Ok(log_cell) = flow.find_resources::<logistics::LogisticsResource>() {
+            log_cell.borrow_mut().unwrap().remove_block(id);
+        }
+    }
+}
+
+pub fn find_equipment(
+    flow: &core::dataflow::Dataflow,
+    coord: IVec2,
+) -> Result<core::dataflow::BlockId, &'static str> {
+    let id = *flow
+        .find_block_with_point(coord)
+        .ok_or("Equipment not found")?;
+    flow.find_resources::<EquipmentResource>()
+        .unwrap()
+        .borrow()
+        .unwrap()
+        .states
+        .contains_key(&id)
+        .then_some(id)
+        .ok_or("Not equipment")
+}
+
 pub fn catalog(flow: &core::dataflow::Dataflow) -> VarDictionary {
-    let cell = flow.find_resources::<industry::AutomationResource>().unwrap();
+    let cell = flow.find_resources::<EquipmentResource>().unwrap();
     let resource = cell.borrow().unwrap();
 
     let mut result = VarDictionary::new();
@@ -39,7 +211,7 @@ fn placement_item(
         .get_block_archetype(kind)
         .map_err(|_| "Not equipment")?;
     let cell = flow
-        .find_resources::<industry::AutomationResource>()
+        .find_resources::<EquipmentResource>()
         .map_err(|_| "Not equipment")?;
     let resource = cell.borrow().map_err(|_| "Not equipment")?;
     let info = resource.definition(kind).ok_or("Not equipment")?;
@@ -97,9 +269,9 @@ pub fn place(flow: &mut core::dataflow::Dataflow, kind: u16, coord: IVec2) -> Ou
 }
 
 pub fn remove(flow: &mut core::dataflow::Dataflow, coord: IVec2) -> Outcome {
-    let id = industry::find_equipment(flow, coord).map_err(CommandError::NotFound)?;
+    let id = find_equipment(flow, coord).map_err(CommandError::NotFound)?;
     let cell = flow
-        .find_resources::<industry::AutomationResource>()
+        .find_resources::<EquipmentResource>()
         .map_err(|_| "Equipment not found")?;
     let block = flow.get_block(id).map_err(|_| "Equipment not found")?;
     let size = flow
@@ -108,7 +280,7 @@ pub fn remove(flow: &mut core::dataflow::Dataflow, coord: IVec2) -> Outcome {
         .size;
     let center = block.coord.as_vec2() + size.as_vec2() * 0.5;
     let r = cell.borrow().map_err(|_| "Cannot remove equipment")?;
-    let info = &r.definitions()[&block.archetype_id];
+    let info = &r.definitions[&block.archetype_id];
     let mut items = vec![core::dataflow::ItemStack {
         archetype_id: info.item_id,
         amount: 1,
@@ -125,9 +297,13 @@ pub fn remove(flow: &mut core::dataflow::Dataflow, coord: IVec2) -> Outcome {
         );
     }
 
-    for edge in r.net().edges().iter().filter(|e| e.from == id || e.to == id) {
-        items.extend(edge.refund());
-    }
+    let refunds = flow
+        .find_resources::<logistics::LogisticsResource>()
+        .map_err(|_| "Cannot remove equipment")?
+        .borrow()
+        .map_err(|_| "Cannot remove equipment")?
+        .refund_for_block(id);
+    items.extend(refunds);
     drop(r);
     // Reserve every drop before deleting the block and its inventories.
     let mut drops = Vec::with_capacity(items.len());
@@ -155,7 +331,6 @@ pub fn remove(flow: &mut core::dataflow::Dataflow, coord: IVec2) -> Outcome {
         }
     }
     if result.is_ok() {
-        cell.borrow_mut().unwrap().net_mut().remove_edges_for_block(id);
         for drop in drops {
             item_entity::recover(flow, drop);
         }
@@ -164,15 +339,15 @@ pub fn remove(flow: &mut core::dataflow::Dataflow, coord: IVec2) -> Outcome {
 }
 
 pub fn enable(flow: &mut core::dataflow::Dataflow, coord: IVec2, enabled: bool) -> Outcome {
-    let id = industry::find_equipment(flow, coord).map_err(CommandError::NotFound)?;
-    let cell = flow.find_resources::<industry::AutomationResource>().unwrap();
+    let id = find_equipment(flow, coord).map_err(CommandError::NotFound)?;
+    let cell = flow.find_resources::<EquipmentResource>().unwrap();
     let mut resource = cell.borrow_mut().unwrap();
-    let state = resource.state_mut(id).unwrap();
+    let state = resource.states.get_mut(&id).unwrap();
     state.stop_requested = !enabled;
     Ok(())
 }
 
-pub fn available(f: &core::dataflow::Dataflow, r: &industry::AutomationResource, kind: u16) -> bool {
+pub fn available(f: &core::dataflow::Dataflow, r: &EquipmentResource, kind: u16) -> bool {
     r.states().iter().any(|(id, s)| {
         !s.stop_requested
             && s.elapsed == 0
@@ -183,8 +358,8 @@ pub fn available(f: &core::dataflow::Dataflow, r: &industry::AutomationResource,
 fn equipment_status(
     flow: &core::dataflow::Dataflow,
     id: core::dataflow::BlockId,
-    info: &industry::AutomationInfo,
-    state: &industry::AutomationState,
+    info: &EquipmentInfo,
+    state: &EquipmentState,
 ) -> &'static str {
     let ticks = info.process.as_ref().map_or(0, |p| p.ticks);
     let enabled = !state.stop_requested;
@@ -198,7 +373,7 @@ fn equipment_status(
         "Processing"
     } else if info.process.as_ref().is_some_and(|recipe| {
         recipe.take.iter().any(|item| {
-            let input = info.inventory(flow, id, industry::INPUT).unwrap();
+            let input = info.inventory(flow, id, INPUT).unwrap();
             flow.get_item_amount(input, item.archetype_id).unwrap() < item.amount
         })
     }) {
@@ -209,7 +384,7 @@ fn equipment_status(
 }
 
 pub fn equipment_states(f: &core::dataflow::Dataflow) -> Vec<(IVec2, u16, &'static str)> {
-    let cell = f.find_resources::<industry::AutomationResource>().unwrap();
+    let cell = f.find_resources::<EquipmentResource>().unwrap();
     let r = cell.borrow().unwrap();
     let mut ids: Vec<_> = r.states().keys().copied().collect();
     ids.sort_unstable();
@@ -227,11 +402,11 @@ pub fn equipment_states(f: &core::dataflow::Dataflow) -> Vec<(IVec2, u16, &'stat
 }
 
 pub fn inspect(flow: &core::dataflow::Dataflow, coord: IVec2) -> VarDictionary {
-    let Ok(id) = industry::find_equipment(flow, coord) else {
+    let Ok(id) = find_equipment(flow, coord) else {
         return Default::default();
     };
     let kind = flow.get_block(id).unwrap().archetype_id;
-    let cell = flow.find_resources::<industry::AutomationResource>().unwrap();
+    let cell = flow.find_resources::<EquipmentResource>().unwrap();
     let resource = cell.borrow().unwrap();
     let state = &resource.states()[&id];
     let info = &resource.definitions()[&kind];
@@ -245,4 +420,37 @@ pub fn inspect(flow: &core::dataflow::Dataflow, coord: IVec2) -> VarDictionary {
         }
     }
     vdict! {"kind"=>kind,"enabled"=>enabled,"status"=>status,"elapsed"=>state.elapsed,"ticks"=>ticks,"slots"=>&slots}
+}
+
+pub fn transfer(
+    flow: &mut core::dataflow::Dataflow,
+    coord: IVec2,
+    slot: u16,
+    item_id: u16,
+    amount: u32,
+    direction: inventory::Direction,
+) -> Result<u32, inventory::TransferError> {
+    let id = find_equipment(flow, coord)?;
+    let bag = inventory::global(flow).ok_or("Shared inventory not found")?;
+    let cell = flow.find_resources::<EquipmentResource>().unwrap();
+    let deposit = matches!(direction, inventory::Direction::Deposit);
+    let inventory_id = {
+        let resource = cell.borrow().unwrap();
+        let kind = flow.get_block(id).unwrap().archetype_id;
+        let info = &resource.definitions[&kind];
+        if info.role == "inlet" {
+            return Err("Use the base management terminal".into());
+        }
+        let inventory_id = info
+            .inventory(flow, id, slot)
+            .ok_or("Inventory not found")?;
+        if slot == PROCESSING || (deposit && slot != INPUT) {
+            return Err("Cannot transfer items".into());
+        }
+        if deposit && !info.accepts_item(item_id) {
+            return Err("Incompatible material".into());
+        }
+        inventory_id
+    };
+    inventory::transfer(flow, bag, inventory_id, item_id, amount, direction)
 }

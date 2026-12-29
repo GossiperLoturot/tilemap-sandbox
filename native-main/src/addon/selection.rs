@@ -20,7 +20,11 @@ pub struct Selection {
 pub struct SelectionSystem;
 
 impl SelectionSystem {
-    pub fn harvest(f: &mut core::dataflow::Dataflow, mode: i32, p: Vec2) -> Result<(), CommandError> {
+    pub fn harvest(
+        f: &mut core::dataflow::Dataflow,
+        mode: i32,
+        p: Vec2,
+    ) -> Result<(), CommandError> {
         let Some(s) = SelectionSystem::select(f, mode, p) else {
             return Err(CommandError::NotFound("Target not found"));
         };
@@ -66,7 +70,9 @@ impl SelectionSystem {
                 })
             }
             types::SelectionMode::ENTITY => {
-                let drops = flow.find_resources::<item_entity::ItemEntityResource>().ok()?;
+                let drops = flow
+                    .find_resources::<item_entity::ItemEntityResource>()
+                    .ok()?;
                 let drops = drops.borrow().ok()?;
 
                 let particles = flow.find_resources::<particle::ParticleResource>().ok()?;

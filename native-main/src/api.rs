@@ -3,8 +3,8 @@ use godot::prelude::*;
 use native_core as core;
 
 use crate::addon::{
-    CommandError, animal, automation, content, crafting, equipment, generator, industry,
-    inventory, item_entity, logistics, particle, player, selection,
+    CommandError, animal, automation, content, crafting, equipment, generator, inventory,
+    item_entity, logistics, particle, player, selection,
 };
 use crate::types;
 
@@ -147,13 +147,19 @@ fn craft_error(error: crafting::Failure) -> (i64, &'static str) {
             types::ErrorCode::MACHINE_UNAVAILABLE,
             "No required machine is available",
         ),
-        crafting::Failure::Missing => (types::ErrorCode::INSUFFICIENT_ITEMS, "Insufficient materials"),
+        crafting::Failure::Missing => (
+            types::ErrorCode::INSUFFICIENT_ITEMS,
+            "Insufficient materials",
+        ),
         crafting::Failure::Score => (
             types::ErrorCode::CRAFT_SCORE_EXCEEDED,
             "Crafting score limit exceeded",
         ),
         crafting::Failure::Auto => (types::ErrorCode::AUTO_SUPPLIED, "Supplied automatically"),
-        crafting::Failure::Cycle => (types::ErrorCode::CYCLIC_RECIPE, "Recipe cycle or too many steps"),
+        crafting::Failure::Cycle => (
+            types::ErrorCode::CYCLIC_RECIPE,
+            "Recipe cycle or too many steps",
+        ),
         crafting::Failure::Full => (types::ErrorCode::INVENTORY_FULL, "Shared inventory is full"),
         crafting::Failure::Overflow => (
             types::ErrorCode::INVALID_ARGUMENT,
@@ -198,9 +204,16 @@ fn action(r: Result<(), CommandError>, code: i64) -> Gd<types::ActionResult> {
 
 fn transfer_error(e: inventory::TransferError) -> Gd<types::TransferResult> {
     let error = match e {
-        inventory::TransferError::Empty => fail(types::ErrorCode::INSUFFICIENT_ITEMS, "Not enough items"),
-        inventory::TransferError::Full => fail(types::ErrorCode::INVENTORY_FULL, "Destination inventory is full"),
-        inventory::TransferError::Rejected(message) => fail(types::ErrorCode::INVALID_OPERATION, message),
+        inventory::TransferError::Empty => {
+            fail(types::ErrorCode::INSUFFICIENT_ITEMS, "Not enough items")
+        }
+        inventory::TransferError::Full => fail(
+            types::ErrorCode::INVENTORY_FULL,
+            "Destination inventory is full",
+        ),
+        inventory::TransferError::Rejected(message) => {
+            fail(types::ErrorCode::INVALID_OPERATION, message)
+        }
     };
     transfer(error, 0)
 }
@@ -560,7 +573,7 @@ impl InventoryAPI {
         {
             return transfer(invalid(), 0);
         }
-        match inventory::transfer_equipment(
+        match equipment::transfer(
             f,
             cellv(cell),
             slot_id as u16,
@@ -703,7 +716,7 @@ impl EquipmentAPI {
     fn exists_at(&self, cell: Vector2i) -> bool {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
-        industry::find_equipment(f, cellv(cell)).is_ok()
+        equipment::find_equipment(f, cellv(cell)).is_ok()
     }
 
     #[func]

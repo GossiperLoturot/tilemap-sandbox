@@ -47,7 +47,9 @@ impl ItemEntityResource {
         self.drops.is_empty()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (core::dataflow::EntityId, core::dataflow::ItemStack)> + '_ {
+    pub fn iter(
+        &self,
+    ) -> impl Iterator<Item = (core::dataflow::EntityId, core::dataflow::ItemStack)> + '_ {
         self.drops.iter().map(|(&id, &stack)| (id, stack))
     }
 }

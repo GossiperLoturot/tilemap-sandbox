@@ -1,22 +1,16 @@
 use glam::*;
 use native_core as core;
 
-use crate::addon::industry;
-
-pub fn limit_movement(flow: &core::dataflow::Dataflow, entity: &core::dataflow::Entity, destination: Vec2) -> Vec2 {
+pub fn limit_movement(
+    flow: &core::dataflow::Dataflow,
+    entity: &core::dataflow::Entity,
+    destination: Vec2,
+) -> Vec2 {
     let Ok(archetype) = flow.get_entity_archetype(entity.archetype_id) else {
         return destination;
     };
 
     let Some(body) = archetype.collision_rect else {
-        return destination;
-    };
-
-    let Ok(cell) = flow.find_resources::<industry::AutomationResource>() else {
-        return destination;
-    };
-
-    let Ok(resource) = cell.borrow() else {
         return destination;
     };
 
@@ -35,9 +29,6 @@ pub fn limit_movement(flow: &core::dataflow::Dataflow, entity: &core::dataflow::
             .find_block_with_collision_rect(swept)
             .filter_map(|id| flow.get_block(*id).ok())
         {
-            if !resource.definitions().contains_key(&block.archetype_id) {
-                continue;
-            }
             let Some(obstacle) = flow
                 .get_block_archetype(block.archetype_id)
                 .ok()

@@ -2,8 +2,48 @@
 use godot::prelude::*;
 use native_core as core;
 
-use crate::addon::{equipment, industry, inventory, logistics};
+use crate::addon::{equipment, inventory, logistics};
 use crate::types;
+
+#[derive(Clone)]
+pub struct Recipe {
+    pub score: u32,
+    pub machine: Option<u16>,
+    pub ticks: u32,
+    pub take: Vec<core::dataflow::ItemStack>,
+    pub give: Vec<core::dataflow::ItemStack>,
+}
+
+impl Recipe {
+    pub fn to_process(&self) -> equipment::ProcessInfo {
+        equipment::ProcessInfo {
+            ticks: self.ticks,
+            take: self.take.clone(),
+            give: self.give.clone(),
+        }
+    }
+}
+
+pub struct CraftingResource {
+    craft_limit: u32,
+    recipes: Vec<Recipe>,
+}
+
+impl core::dataflow::Resource for CraftingResource {}
+
+impl CraftingResource {
+    pub fn new(craft_limit: u32, recipes: Vec<Recipe>) -> Self {
+        Self {
+            craft_limit,
+            recipes,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn recipes_mut(&mut self) -> &mut Vec<Recipe> {
+        &mut self.recipes
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
@@ -29,7 +69,8 @@ pub struct CraftPlan {
 
 struct Planner<'a> {
     flow: &'a core::dataflow::Dataflow,
-    resource: &'a industry::AutomationResource,
+    crafting: &'a CraftingResource,
+    equipment: &'a equipment::EquipmentResource,
     auto: ahash::AHashSet<u16>,
     stock: std::collections::BTreeMap<u16, u32>,
     path: Vec<usize>,
@@ -44,9 +85,9 @@ impl Planner<'_> {
         }
         self.steps += 1;
         self.path.push(index);
-        let r = self.resource;
-        let recipe = r
-            .recipes()
+        let recipe = self
+            .crafting
+            .recipes
             .get(index)
             .filter(|p| !p.take.is_empty())
             .ok_or(Failure::Invalid)?;
@@ -55,7 +96,7 @@ impl Planner<'_> {
                 self.result.machines.push(kind);
             }
             self.result.score += u64::from(recipe.score.div_ceil(2));
-            if !equipment::available(self.flow, r, kind) {
+            if !equipment::available(self.flow, self.equipment, kind) {
                 return Err(Failure::Machine);
             }
         } else {
@@ -75,8 +116,9 @@ impl Planner<'_> {
                 if self.auto.contains(&key) {
                     return Err(Failure::Missing);
                 }
-                let next = r
-                    .recipes()
+                let next = self
+                    .crafting
+                    .recipes
                     .iter()
                     .position(|p| {
                         !p.take.is_empty() && p.give.iter().any(|s| s.archetype_id == key)
@@ -95,8 +137,12 @@ impl Planner<'_> {
 }
 
 pub fn plan(f: &core::dataflow::Dataflow, index: usize) -> CraftPlan {
-    let cell = f.find_resources::<industry::AutomationResource>().unwrap();
-    let r = cell.borrow().unwrap();
+    let cr_cell = f.find_resources::<CraftingResource>().unwrap();
+    let cr = cr_cell.borrow().unwrap();
+    let eq_cell = f.find_resources::<equipment::EquipmentResource>().unwrap();
+    let eq = eq_cell.borrow().unwrap();
+    let log_cell = f.find_resources::<logistics::LogisticsResource>().unwrap();
+    let log = log_cell.borrow().unwrap();
     let bag = inventory::global(f).unwrap();
     let original: std::collections::BTreeMap<_, _> = f
         .get_inventory(bag)
@@ -107,17 +153,19 @@ pub fn plan(f: &core::dataflow::Dataflow, index: usize) -> CraftPlan {
         .collect();
     let mut planner = Planner {
         flow: f,
-        resource: &r,
-        auto: logistics::supplied(f, &r),
+        crafting: &cr,
+        equipment: &eq,
+        auto: logistics::supplied(f, &eq, &log),
         stock: original.clone(),
         path: vec![],
         steps: 0,
         result: CraftPlan {
-            limit: r.craft_limit(),
+            limit: cr.craft_limit,
             ..Default::default()
         },
     };
-    if r.recipes()
+    if cr
+        .recipes
         .get(index)
         .is_some_and(|p| planner.auto.contains(&p.give[0].archetype_id))
     {
@@ -164,9 +212,9 @@ pub fn craft(f: &mut core::dataflow::Dataflow, index: usize) -> Result<(), Failu
 }
 
 pub fn recipes(f: &core::dataflow::Dataflow) -> Vec<Gd<types::RecipeInfo>> {
-    let c = f.find_resources::<industry::AutomationResource>().unwrap();
+    let c = f.find_resources::<CraftingResource>().unwrap();
     let r = c.borrow().unwrap();
-    r.recipes()
+    r.recipes
         .iter()
         .enumerate()
         .filter(|(_, p)| !p.take.is_empty())

@@ -2,14 +2,76 @@ use glam::*;
 use godot::prelude::*;
 use native_core as core;
 
-use crate::addon::{CommandError, industry, inventory, item_entity};
+use crate::addon::{CommandError, equipment, inventory, item_entity};
 use crate::types;
 
 type Outcome = Result<(), CommandError>;
-type R = industry::AutomationResource;
 
-fn def<'a>(f: &core::dataflow::Dataflow, r: &'a R, id: core::dataflow::BlockId) -> &'a industry::AutomationInfo {
-    r.definition(f.get_block(id).unwrap().archetype_id).unwrap()
+pub struct Edge {
+    pub from: core::dataflow::BlockId,
+    pub to: core::dataflow::BlockId,
+    pub id: i64,
+    pub path: Vec<IVec2>,
+    pub cost: core::dataflow::ItemStack,
+    pub duration: u32,
+    pub left: u32,
+    pub waiting: u64,
+    pub cargo: Option<core::dataflow::ItemStack>,
+}
+
+impl Edge {
+    pub fn refund(&self) -> impl Iterator<Item = core::dataflow::ItemStack> {
+        std::iter::once(self.cost).chain(self.cargo)
+    }
+}
+
+pub struct LogisticsResource {
+    ticks_per_cell: u32,
+    item_priorities: Vec<usize>,
+    edges: Vec<Edge>,
+    serial: i64,
+    last_sent: ahash::AHashMap<core::dataflow::BlockId, i64>,
+}
+
+impl core::dataflow::Resource for LogisticsResource {}
+
+impl LogisticsResource {
+    pub fn new(ticks_per_cell: u32, item_priorities: Vec<usize>) -> Self {
+        Self {
+            ticks_per_cell,
+            item_priorities,
+            edges: Vec::new(),
+            serial: 0,
+            last_sent: ahash::AHashMap::new(),
+        }
+    }
+
+    pub fn refund_for_block(&self, id: core::dataflow::BlockId) -> Vec<core::dataflow::ItemStack> {
+        let mut items = Vec::new();
+        for edge in self.edges.iter().filter(|e| e.from == id || e.to == id) {
+            items.extend(edge.refund());
+        }
+        items
+    }
+
+    pub fn remove_block(&mut self, id: core::dataflow::BlockId) {
+        self.edges.retain(|e| e.from != id && e.to != id);
+        self.last_sent.remove(&id);
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.edges.is_empty()
+    }
+}
+
+fn def<'a>(
+    f: &core::dataflow::Dataflow,
+    eq: &'a equipment::EquipmentResource,
+    id: core::dataflow::BlockId,
+) -> &'a equipment::EquipmentInfo {
+    eq.definition(f.get_block(id).unwrap().archetype_id)
+        .unwrap()
 }
 
 pub fn can_connect(f: &core::dataflow::Dataflow, path: &[IVec2]) -> bool {
@@ -19,18 +81,28 @@ pub fn can_connect(f: &core::dataflow::Dataflow, path: &[IVec2]) -> bool {
 fn validate_connection(
     f: &core::dataflow::Dataflow,
     path: &[IVec2],
-) -> Result<(core::dataflow::BlockId, core::dataflow::BlockId, core::dataflow::ItemStack, u32), CommandError> {
+) -> Result<
+    (
+        core::dataflow::BlockId,
+        core::dataflow::BlockId,
+        core::dataflow::ItemStack,
+        u32,
+    ),
+    CommandError,
+> {
     if path.len() < 2 {
         return Err("Select a destination".into());
     }
-    let from = industry::find_equipment(f, path[0])?;
-    let to = industry::find_equipment(f, *path.last().unwrap())?;
-    let cell = f.find_resources::<R>().unwrap();
-    let r = cell.borrow().unwrap();
+    let from = equipment::find_equipment(f, path[0])?;
+    let to = equipment::find_equipment(f, *path.last().unwrap())?;
+    let eq_cell = f.find_resources::<equipment::EquipmentResource>().unwrap();
+    let eq = eq_cell.borrow().unwrap();
+    let log_cell = f.find_resources::<LogisticsResource>().unwrap();
+    let log = log_cell.borrow().unwrap();
     if from == to
-        || !def(f, &r, from).output
-        || !def(f, &r, to).input
-        || r.net().edges().iter().any(|e| e.from == from && e.to == to)
+        || !def(f, &eq, from).output
+        || !def(f, &eq, to).input
+        || log.edges.iter().any(|e| e.from == from && e.to == to)
     {
         return Err("Cannot connect these endpoints".into());
     }
@@ -43,7 +115,7 @@ fn validate_connection(
             .saturating_add(p[0].x.abs_diff(p[1].x))
             .saturating_add(p[0].y.abs_diff(p[1].y));
     }
-    let belt = r
+    let belt = eq
         .definitions()
         .values()
         .find(|i| i.belt)
@@ -52,12 +124,9 @@ fn validate_connection(
         archetype_id: belt.item_id,
         amount: 1,
     };
-    let duration = (dist.saturating_mul(r.ticks_per_cell()) / belt.rate).max(1);
-    if f.get_item_amount(
-        inventory::global(f).unwrap(),
-        cost.archetype_id,
-    )
-    .unwrap_or_default()
+    let duration = (dist.saturating_mul(log.ticks_per_cell) / belt.rate).max(1);
+    if f.get_item_amount(inventory::global(f).unwrap(), cost.archetype_id)
+        .unwrap_or_default()
         == 0
     {
         return Err(CommandError::MissingItems("Not enough belts"));
@@ -67,26 +136,37 @@ fn validate_connection(
 
 pub fn link(f: &mut core::dataflow::Dataflow, path: Vec<IVec2>) -> Result<i64, CommandError> {
     let (from, to, cost, duration) = validate_connection(f, &path)?;
-    let cell = f.find_resources::<R>().unwrap();
-    let mut r = cell.borrow_mut().unwrap();
+    let cell = f.find_resources::<LogisticsResource>().unwrap();
+    let mut log = cell.borrow_mut().unwrap();
     f.remove_item(inventory::global(f).unwrap(), cost)
         .map_err(|_| CommandError::MissingItems("Not enough belts"))?;
-    let id = r.net_mut().push_edge(from, to, path, cost, duration);
+    log.serial += 1;
+    let id = log.serial;
+    log.edges.push(Edge {
+        from,
+        to,
+        path,
+        cost,
+        duration,
+        left: 0,
+        waiting: 0,
+        cargo: None,
+        id,
+    });
     Ok(id)
 }
 
 pub fn unlink(f: &mut core::dataflow::Dataflow, id: i64) -> Outcome {
-    let cell = f.find_resources::<R>().unwrap();
-    let mut r = cell.borrow_mut().unwrap();
-    let i = r
-        .net()
-        .edges()
+    let cell = f.find_resources::<LogisticsResource>().unwrap();
+    let mut log = cell.borrow_mut().unwrap();
+    let i = log
+        .edges
         .iter()
         .position(|e| e.id == id)
         .ok_or("Line not found")?;
-    let pos = r.net().edges()[i].path[0].as_vec2() + Vec2::splat(0.5);
+    let pos = log.edges[i].path[0].as_vec2() + Vec2::splat(0.5);
     let mut drops = vec![];
-    for item in r.net().edges()[i].refund() {
+    for item in log.edges[i].refund() {
         match item_entity::ItemEntitySystem::spawn(f, pos, item) {
             Ok(d) => drops.push(d),
             Err(_) => {
@@ -97,15 +177,19 @@ pub fn unlink(f: &mut core::dataflow::Dataflow, id: i64) -> Outcome {
             }
         }
     }
-    r.net_mut().remove_edge(i);
+    log.edges.remove(i);
     for d in drops {
         item_entity::recover(f, d);
     }
     Ok(())
 }
 
-pub fn transport(f: &mut core::dataflow::Dataflow, r: &mut R) {
-    let count = r.net().edges().len();
+pub fn transport(
+    f: &mut core::dataflow::Dataflow,
+    eq: &equipment::EquipmentResource,
+    log: &mut LogisticsResource,
+) {
+    let count = log.edges.len();
     if count == 0 {
         return;
     }
@@ -116,34 +200,35 @@ pub fn transport(f: &mut core::dataflow::Dataflow, r: &mut R) {
     for arrival in [false, true] {
         if arrival {
             indices.sort_unstable_by_key(|&i| {
-                let e = &r.net().edges()[i];
+                let e = &log.edges[i];
                 (std::cmp::Reverse(e.waiting), e.id)
             });
         } else {
             indices.sort_unstable_by_key(|&i| {
-                let e = &r.net().edges()[i];
-                (e.from, e.id <= r.states()[&e.from].last_sent, e.id)
+                let e = &log.edges[i];
+                let last = log.last_sent.get(&e.from).copied().unwrap_or(0);
+                (e.from, e.id <= last, e.id)
             });
         }
         for &i in &indices {
             let (a, b, cargo) = {
-                let e = &r.net().edges()[i];
+                let e = &log.edges[i];
                 (e.from, e.to, e.cargo)
             };
-            if r.states()[&a].stop_requested || r.states()[&b].stop_requested {
+            if eq.states()[&a].stop_requested || eq.states()[&b].stop_requested {
                 continue;
             }
             if arrival {
                 let Some(item) = cargo else { continue };
                 let dest = {
-                    let dst = def(f, r, b);
+                    let dst = def(f, eq, b);
                     if dst.role == "inlet" {
                         base
                     } else {
-                        dst.inventory(f, b, industry::INPUT).unwrap()
+                        dst.inventory(f, b, equipment::INPUT).unwrap()
                     }
                 };
-                let e = &mut r.net_mut().edges_mut()[i];
+                let e = &mut log.edges[i];
                 e.left = e.left.saturating_sub(1);
                 if e.left == 0 {
                     if f.insert_item(dest, item).is_ok() {
@@ -154,14 +239,22 @@ pub fn transport(f: &mut core::dataflow::Dataflow, r: &mut R) {
                     }
                 }
             } else if cargo.is_none() {
-                let src = def(f, r, a);
-                let dst = def(f, r, b);
+                let src = def(f, eq, a);
+                let dst = def(f, eq, b);
                 let budget = used.entry(a).or_default();
                 if *budget >= src.rate {
                     continue;
                 }
                 let inv = src
-                    .inventory(f, a, if src.process.is_some() { industry::OUTPUT } else { industry::INPUT })
+                    .inventory(
+                        f,
+                        a,
+                        if src.process.is_some() {
+                            equipment::OUTPUT
+                        } else {
+                            equipment::INPUT
+                        },
+                    )
                     .unwrap();
                 let Some(stack) = f
                     .get_inventory(inv)
@@ -169,7 +262,7 @@ pub fn transport(f: &mut core::dataflow::Dataflow, r: &mut R) {
                     .stacks
                     .iter()
                     .filter(|s| dst.accepts_item(s.archetype_id))
-                    .min_by_key(|s| r.item_priorities()[s.archetype_id as usize])
+                    .min_by_key(|s| log.item_priorities[s.archetype_id as usize])
                 else {
                     continue;
                 };
@@ -178,12 +271,12 @@ pub fn transport(f: &mut core::dataflow::Dataflow, r: &mut R) {
                     ..*stack
                 };
                 if f.remove_item(inv, item).is_ok() {
-                    let e = &mut r.net_mut().edges_mut()[i];
+                    let e = &mut log.edges[i];
                     let edge_id = e.id;
                     e.cargo = Some(item);
                     e.left = e.duration;
                     *budget += 1;
-                    r.state_mut(a).unwrap().last_sent = edge_id;
+                    log.last_sent.insert(a, edge_id);
                 }
             }
         }
@@ -191,16 +284,20 @@ pub fn transport(f: &mut core::dataflow::Dataflow, r: &mut R) {
 }
 
 // Reachability starts only at real sources. Cycles alone cannot certify supply.
-pub fn supplied(f: &core::dataflow::Dataflow, r: &R) -> ahash::AHashSet<u16> {
+pub fn supplied(
+    f: &core::dataflow::Dataflow,
+    eq: &equipment::EquipmentResource,
+    log: &LogisticsResource,
+) -> ahash::AHashSet<u16> {
     let mut reach = ahash::AHashSet::new();
     let mut result = ahash::AHashSet::new();
     loop {
         let n = reach.len();
-        for e in r.net().edges() {
-            if r.states()[&e.from].stop_requested || r.states()[&e.to].stop_requested {
+        for e in &log.edges {
+            if eq.states()[&e.from].stop_requested || eq.states()[&e.to].stop_requested {
                 continue;
             }
-            let src = def(f, r, e.from);
+            let src = def(f, eq, e.from);
             let mut outputs = vec![];
             if let Some(p) = &src.process {
                 if p.take
@@ -211,7 +308,7 @@ pub fn supplied(f: &core::dataflow::Dataflow, r: &R) -> ahash::AHashSet<u16> {
                 }
             }
             for key in outputs {
-                if def(f, r, e.to).role == "inlet" && src.process.is_some() {
+                if def(f, eq, e.to).role == "inlet" && src.process.is_some() {
                     result.insert(key);
                 }
                 reach.insert((e.to, key));
@@ -225,10 +322,9 @@ pub fn supplied(f: &core::dataflow::Dataflow, r: &R) -> ahash::AHashSet<u16> {
 }
 
 pub fn lines(f: &core::dataflow::Dataflow, id: Option<i64>) -> Array<Gd<types::LineInfo>> {
-    let c = f.find_resources::<R>().unwrap();
-    let r = c.borrow().unwrap();
-    r.net()
-        .edges()
+    let c = f.find_resources::<LogisticsResource>().unwrap();
+    let log = c.borrow().unwrap();
+    log.edges
         .iter()
         .filter(|e| id.is_none_or(|i| i == e.id))
         .map(|e| {

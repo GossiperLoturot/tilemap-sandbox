@@ -87,7 +87,10 @@ impl PlayerSystem {
         Some(flow.get_entity(Self::current(flow)?).ok()?.coord)
     }
 
-    pub fn process(dataflow: &mut core::dataflow::Dataflow, delta_secs: f32) -> Result<(), PlayerError> {
+    pub fn process(
+        dataflow: &mut core::dataflow::Dataflow,
+        delta_secs: f32,
+    ) -> Result<(), PlayerError> {
         let resource = dataflow.find_resources::<PlayerResource>()?;
         let mut resource = resource
             .borrow_mut()
@@ -143,7 +146,10 @@ impl PlayerSystem {
         Ok(())
     }
 
-    pub fn queue_input(dataflow: &mut core::dataflow::Dataflow, input: Vec2) -> Result<(), PlayerError> {
+    pub fn queue_input(
+        dataflow: &mut core::dataflow::Dataflow,
+        input: Vec2,
+    ) -> Result<(), PlayerError> {
         let resource = dataflow.find_resources::<PlayerResource>()?;
         let mut resource = resource
             .borrow_mut()
@@ -180,7 +186,9 @@ pub struct PlayerSpawnSystem;
 impl PlayerSpawnSystem {
     pub fn spawn(dataflow: &mut core::dataflow::Dataflow) -> Result<(), PlayerError> {
         let resource = dataflow.find_resources::<PlayerSpawnResource>()?;
-        let resource = resource.borrow().map_err(core::dataflow::DataflowError::from)?;
+        let resource = resource
+            .borrow()
+            .map_err(core::dataflow::DataflowError::from)?;
         dataflow.insert_entity(core::dataflow::Entity {
             archetype_id: resource.archetype_id,
             coord: resource.coord,

@@ -5,7 +5,6 @@ pub mod content;
 pub mod crafting;
 pub mod equipment;
 pub mod generator;
-pub mod industry;
 pub mod inventory;
 pub mod item_entity;
 pub mod logistics;
@@ -26,6 +25,3 @@ impl From<&'static str> for CommandError {
         Self::Rejected(message)
     }
 }
-
-#[cfg(test)]
-mod industry_tests;

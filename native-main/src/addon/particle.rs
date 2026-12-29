@@ -58,7 +58,10 @@ impl core::dataflow::EventHandler<core::dataflow::EntityId> for ParticleEventHan
 pub struct ParticleSystem;
 
 impl ParticleSystem {
-    pub fn spawn(flow: &mut core::dataflow::Dataflow, coord: Vec2) -> Result<core::dataflow::EntityId, core::dataflow::DataflowError> {
+    pub fn spawn(
+        flow: &mut core::dataflow::Dataflow,
+        coord: Vec2,
+    ) -> Result<core::dataflow::EntityId, core::dataflow::DataflowError> {
         let cell = flow.find_resources::<ParticleResource>()?;
         let mut resource = cell.borrow_mut()?;
         let id = flow.insert_entity(core::dataflow::Entity {

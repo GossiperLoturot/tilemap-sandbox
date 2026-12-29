@@ -1,8 +1,5 @@
-use glam::*;
 use godot::prelude::*;
 use native_core as core;
-
-use crate::addon::industry;
 
 pub struct CatalogEntry {
     pub id: u16,
@@ -78,7 +75,7 @@ impl From<&'static str> for TransferError {
     }
 }
 
-fn transfer(
+pub fn transfer(
     flow: &mut core::dataflow::Dataflow,
     bag: core::dataflow::InventoryId,
     inventory_id: core::dataflow::InventoryId,
@@ -121,7 +118,9 @@ pub fn global(flow: &core::dataflow::Dataflow) -> Option<core::dataflow::Invento
     flow.get_global_inventory(0)
 }
 
-pub fn initialize(flow: &mut core::dataflow::Dataflow) -> Result<(), core::dataflow::DataflowError> {
+pub fn initialize(
+    flow: &mut core::dataflow::Dataflow,
+) -> Result<(), core::dataflow::DataflowError> {
     let id = flow.insert_inventories(core::dataflow::InventoryOwner::Global, &[0])?[0];
     let items = flow.find_resources::<StartingItems>()?;
     for item in std::mem::take(&mut items.borrow_mut()?.0) {
@@ -159,37 +158,4 @@ pub fn amount(f: &core::dataflow::Dataflow, item: u16) -> u32 {
     global(f)
         .and_then(|id| f.get_item_amount(id, item).ok())
         .unwrap_or_default()
-}
-
-pub fn transfer_equipment(
-    flow: &mut core::dataflow::Dataflow,
-    coord: IVec2,
-    slot: u16,
-    item_id: u16,
-    amount: u32,
-    direction: Direction,
-) -> Result<u32, TransferError> {
-    let id = industry::find_equipment(flow, coord)?;
-    let bag = global(flow).ok_or("Shared inventory not found")?;
-    let cell = flow.find_resources::<industry::AutomationResource>().unwrap();
-    let deposit = matches!(direction, Direction::Deposit);
-    let inventory_id = {
-        let resource = cell.borrow().unwrap();
-        let kind = flow.get_block(id).unwrap().archetype_id;
-        let info = &resource.definitions()[&kind];
-        if info.role == "inlet" {
-            return Err("Use the base management terminal".into());
-        }
-        let inventory_id = info
-            .inventory(flow, id, slot)
-            .ok_or("Inventory not found")?;
-        if slot == industry::PROCESSING || (deposit && slot != industry::INPUT) {
-            return Err("Cannot transfer items".into());
-        }
-        if deposit && !info.accepts_item(item_id) {
-            return Err("Incompatible material".into());
-        }
-        inventory_id
-    };
-    transfer(flow, bag, inventory_id, item_id, amount, direction)
 }

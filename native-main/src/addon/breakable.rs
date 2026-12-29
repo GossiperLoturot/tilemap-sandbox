@@ -208,7 +208,8 @@ mod tests {
             .collect(),
         ))
         .unwrap();
-        f.insert_inventories(core::dataflow::InventoryOwner::Global, &[0]).unwrap();
+        f.insert_inventories(core::dataflow::InventoryOwner::Global, &[0])
+            .unwrap();
         let player = f.insert_entity(core::dataflow::Entity::default()).unwrap();
         let coord = IVec2::new(-40, 0);
         f.insert_block(core::dataflow::Block {
@@ -223,7 +224,9 @@ mod tests {
             Ok(())
         );
         let particles = f.find_resources::<particle::ParticleResource>().unwrap();
-        let drops = f.find_resources::<item_entity::ItemEntityResource>().unwrap();
+        let drops = f
+            .find_resources::<item_entity::ItemEntityResource>()
+            .unwrap();
         let effects: Vec<_> = particles.borrow().unwrap().ids().collect();
         assert_eq!(effects.len(), count);
         assert_eq!(drops.borrow().unwrap().len(), 1);
