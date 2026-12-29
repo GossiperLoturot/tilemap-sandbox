@@ -1,10 +1,12 @@
 //! Synchronous manual crafting. All intermediate stock belongs to a single call.
-use super::{equipment, industry::AutomationResource, inventory, logistics};
-use native_core::dataflow::{Dataflow, ItemStack};
-use std::collections::{BTreeMap, HashSet};
+use godot::prelude::*;
+use native_core as core;
+
+use crate::addon::{equipment, industry, inventory, logistics};
+use crate::types;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Failure {
+pub enum Failure {
     Invalid,
     Machine,
     Missing,
@@ -16,9 +18,9 @@ pub(crate) enum Failure {
 }
 
 #[derive(Default)]
-pub(crate) struct CraftPlan {
-    pub consumed: Vec<ItemStack>,
-    pub produced: Vec<ItemStack>,
+pub struct CraftPlan {
+    pub consumed: Vec<core::dataflow::ItemStack>,
+    pub produced: Vec<core::dataflow::ItemStack>,
     pub machines: Vec<u16>,
     pub score: u64,
     pub limit: u32,
@@ -26,14 +28,15 @@ pub(crate) struct CraftPlan {
 }
 
 struct Planner<'a> {
-    flow: &'a Dataflow,
-    resource: &'a AutomationResource,
-    auto: HashSet<u16>,
-    stock: BTreeMap<u16, u32>,
+    flow: &'a core::dataflow::Dataflow,
+    resource: &'a industry::AutomationResource,
+    auto: ahash::AHashSet<u16>,
+    stock: std::collections::BTreeMap<u16, u32>,
     path: Vec<usize>,
     steps: usize,
     result: CraftPlan,
 }
+
 impl Planner<'_> {
     fn expand(&mut self, index: usize) -> Result<(), Failure> {
         if self.steps >= 1024 || self.path.len() >= 64 || self.path.contains(&index) {
@@ -43,7 +46,7 @@ impl Planner<'_> {
         self.path.push(index);
         let r = self.resource;
         let recipe = r
-            .recipes
+            .recipes()
             .get(index)
             .filter(|p| !p.take.is_empty())
             .ok_or(Failure::Invalid)?;
@@ -73,7 +76,7 @@ impl Planner<'_> {
                     return Err(Failure::Missing);
                 }
                 let next = r
-                    .recipes
+                    .recipes()
                     .iter()
                     .position(|p| {
                         !p.take.is_empty() && p.give.iter().any(|s| s.archetype_id == key)
@@ -91,11 +94,11 @@ impl Planner<'_> {
     }
 }
 
-pub(crate) fn plan(f: &Dataflow, index: usize) -> CraftPlan {
-    let cell = f.find_resources::<AutomationResource>().unwrap();
+pub fn plan(f: &core::dataflow::Dataflow, index: usize) -> CraftPlan {
+    let cell = f.find_resources::<industry::AutomationResource>().unwrap();
     let r = cell.borrow().unwrap();
     let bag = inventory::global(f).unwrap();
-    let original: BTreeMap<_, _> = f
+    let original: std::collections::BTreeMap<_, _> = f
         .get_inventory(bag)
         .unwrap()
         .stacks
@@ -110,11 +113,11 @@ pub(crate) fn plan(f: &Dataflow, index: usize) -> CraftPlan {
         path: vec![],
         steps: 0,
         result: CraftPlan {
-            limit: r.craft_limit,
+            limit: r.craft_limit(),
             ..Default::default()
         },
     };
-    if r.recipes
+    if r.recipes()
         .get(index)
         .is_some_and(|p| planner.auto.contains(&p.give[0].archetype_id))
     {
@@ -133,7 +136,7 @@ pub(crate) fn plan(f: &Dataflow, index: usize) -> CraftPlan {
         if amount == 0 {
             continue;
         }
-        let delta = ItemStack {
+        let delta = core::dataflow::ItemStack {
             archetype_id,
             amount,
         };
@@ -151,7 +154,7 @@ pub(crate) fn plan(f: &Dataflow, index: usize) -> CraftPlan {
     result
 }
 
-pub(crate) fn craft(f: &mut Dataflow, index: usize) -> Result<(), Failure> {
+pub fn craft(f: &mut core::dataflow::Dataflow, index: usize) -> Result<(), Failure> {
     let p = plan(f, index);
     if let Some(e) = p.error {
         return Err(e);
@@ -160,19 +163,18 @@ pub(crate) fn craft(f: &mut Dataflow, index: usize) -> Result<(), Failure> {
         .map_err(|_| Failure::Full)
 }
 
-pub(crate) fn recipes(f: &Dataflow) -> Vec<godot::prelude::Gd<crate::types::RecipeInfo>> {
-    use crate::types::{RecipeInfo, stacks};
-    let c = f.find_resources::<AutomationResource>().unwrap();
+pub fn recipes(f: &core::dataflow::Dataflow) -> Vec<Gd<types::RecipeInfo>> {
+    let c = f.find_resources::<industry::AutomationResource>().unwrap();
     let r = c.borrow().unwrap();
-    r.recipes
+    r.recipes()
         .iter()
         .enumerate()
         .filter(|(_, p)| !p.take.is_empty())
         .map(|(i, p)| {
-            RecipeInfo::make(
+            types::RecipeInfo::make(
                 i as i64,
-                stacks(&p.take),
-                stacks(&p.give),
+                types::stacks(&p.take),
+                types::stacks(&p.give),
                 p.ticks as i64,
                 p.machine.map_or(-1, i64::from),
                 p.score as i64,

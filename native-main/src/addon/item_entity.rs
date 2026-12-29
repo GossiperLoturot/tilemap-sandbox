@@ -1,36 +1,61 @@
-use super::PlayerSystem;
-use ahash::AHashMap;
-use native_core::{Rect2, Vec2, dataflow::*};
+use glam::*;
+use native_core as core;
+
+use crate::addon::{inventory, player};
 
 #[derive(Clone, Copy, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct DropSettings {
+pub struct DropSettings {
     pub attraction_radius: f32,
     pub attraction_speed: f32,
     pub pickup_radius: f32,
 }
 
-pub(super) struct ItemEntityResource {
+pub struct ItemEntityResource {
     settings: DropSettings,
-    pub(super) archetype_id: u16,
-    pub(super) drops: AHashMap<EntityId, ItemStack>,
+    archetype_id: u16,
+    drops: ahash::AHashMap<core::dataflow::EntityId, core::dataflow::ItemStack>,
 }
 
-impl Resource for ItemEntityResource {}
+impl core::dataflow::Resource for ItemEntityResource {}
 
 impl ItemEntityResource {
-    pub(super) fn new(archetype_id: u16, settings: DropSettings) -> Self {
+    pub fn new(archetype_id: u16, settings: DropSettings) -> Self {
         Self {
             archetype_id,
             settings,
             drops: Default::default(),
         }
     }
+
+    pub fn archetype_id(&self) -> u16 {
+        self.archetype_id
+    }
+
+    pub fn get(&self, id: core::dataflow::EntityId) -> Option<core::dataflow::ItemStack> {
+        self.drops.get(&id).copied()
+    }
+
+    pub fn contains(&self, id: core::dataflow::EntityId) -> bool {
+        self.drops.contains_key(&id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.drops.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.drops.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (core::dataflow::EntityId, core::dataflow::ItemStack)> + '_ {
+        self.drops.iter().map(|(&id, &stack)| (id, stack))
+    }
 }
 
-pub(super) struct ItemEntityEventHandler;
-impl EventHandler<EntityId> for ItemEntityEventHandler {
-    fn on_remove(&self, flow: &mut Dataflow, id: EntityId) {
+pub struct ItemEntityEventHandler;
+
+impl core::dataflow::EventHandler<core::dataflow::EntityId> for ItemEntityEventHandler {
+    fn on_remove(&self, flow: &mut core::dataflow::Dataflow, id: core::dataflow::EntityId) {
         flow.find_resources::<ItemEntityResource>()
             .unwrap()
             .borrow_mut()
@@ -41,15 +66,16 @@ impl EventHandler<EntityId> for ItemEntityEventHandler {
 }
 
 pub struct ItemEntitySystem;
+
 impl ItemEntitySystem {
-    pub(super) fn spawn(
-        flow: &mut Dataflow,
+    pub fn spawn(
+        flow: &mut core::dataflow::Dataflow,
         coord: Vec2,
-        item: ItemStack,
-    ) -> Result<EntityId, DataflowError> {
+        item: core::dataflow::ItemStack,
+    ) -> Result<core::dataflow::EntityId, core::dataflow::DataflowError> {
         let cell = flow.find_resources::<ItemEntityResource>()?;
         let mut resource = cell.borrow_mut()?;
-        let id = flow.insert_entity(Entity {
+        let id = flow.insert_entity(core::dataflow::Entity {
             coord,
             archetype_id: resource.archetype_id,
             tick: flow.get_tick() as u32,
@@ -59,14 +85,14 @@ impl ItemEntitySystem {
         Ok(id)
     }
 
-    pub fn process(flow: &mut Dataflow, delta_secs: f32) {
+    pub fn process(flow: &mut core::dataflow::Dataflow, delta_secs: f32) {
         let cell = flow.find_resources::<ItemEntityResource>().unwrap();
         if cell.borrow().unwrap().drops.is_empty() {
             return;
         }
         let (Some(position), Some(bag)) = (
-            PlayerSystem::location(flow),
-            crate::addon::inventory::global(flow),
+            player::PlayerSystem::location(flow),
+            inventory::global(flow),
         ) else {
             return;
         };
@@ -74,7 +100,7 @@ impl ItemEntitySystem {
         let radius = Vec2::splat(settings.attraction_radius);
         let candidates: Vec<_> = {
             let resource = cell.borrow().unwrap();
-            flow.find_entity_with_hint_rect(Rect2::new(position - radius, position + radius))
+            flow.find_entity_with_hint_rect(core::Rect2::new(position - radius, position + radius))
                 .filter(|id| resource.drops.contains_key(id))
                 .copied()
                 .collect()
@@ -93,7 +119,7 @@ impl ItemEntitySystem {
             if next.distance_squared(position) < settings.pickup_radius.powi(2) {
                 let item = cell.borrow().unwrap().drops[&id];
                 let capacity = flow.get_item_capacity(bag, item.archetype_id).unwrap_or(0);
-                let collected = ItemStack {
+                let collected = core::dataflow::ItemStack {
                     amount: item.amount.min(capacity),
                     ..item
                 };
@@ -111,24 +137,25 @@ impl ItemEntitySystem {
                     flow.remove_item(bag, collected).unwrap();
                     continue;
                 }
-                super::inventory::collected(flow, collected);
+                inventory::collected(flow, collected);
             } else {
                 let _ = flow.move_entity(id, next);
             }
         }
     }
 }
-pub(super) fn recover(f: &mut Dataflow, id: native_core::dataflow::EntityId) {
+
+pub fn recover(f: &mut core::dataflow::Dataflow, id: core::dataflow::EntityId) {
     let cell = f.find_resources::<ItemEntityResource>().unwrap();
     let item = cell.borrow().unwrap().drops[&id];
-    let bag = crate::addon::inventory::global(f).unwrap();
+    let bag = inventory::global(f).unwrap();
     let amount = item
         .amount
         .min(f.get_item_capacity(bag, item.archetype_id).unwrap());
     if amount == 0 {
         return;
     }
-    let part = ItemStack { amount, ..item };
+    let part = core::dataflow::ItemStack { amount, ..item };
     if f.insert_item(bag, part).is_err() {
         return;
     }

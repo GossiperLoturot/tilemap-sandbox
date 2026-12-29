@@ -1,4 +1,5 @@
 use godot::prelude::*;
+use native_core as core;
 
 // Immutable Godot records, constructed only by the extension.
 macro_rules! record {
@@ -16,7 +17,7 @@ macro_rules! record {
     }
 }
 
-pub fn stacks(items: &[native_core::dataflow::ItemStack]) -> Array<Gd<ItemStack>> {
+pub fn stacks(items: &[core::dataflow::ItemStack]) -> Array<Gd<ItemStack>> {
     items
         .iter()
         .map(|x| ItemStack::make(x.archetype_id as i64, x.amount as i64))

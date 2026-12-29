@@ -1,88 +1,88 @@
-use super::{
-    breakable::{BreakableResource, TileHarvest},
-    item_entity::ItemEntityResource,
-    particle::ParticleResource,
-};
-use godot::prelude::{VarDictionary, Vector2, vdict};
-use native_core::{Rect2, Vec2, dataflow::*};
+use glam::*;
+use godot::prelude::*;
+use native_core as core;
 
-pub(super) enum Target {
-    Tile(TileId, TileHarvest),
-    Block(BlockId, Option<ItemStack>),
+use crate::addon::{CommandError, breakable, item_entity, particle};
+use crate::types;
+
+pub enum Target {
+    Tile(core::dataflow::TileId, breakable::TileHarvest),
+    Block(core::dataflow::BlockId, Option<core::dataflow::ItemStack>),
     View,
 }
 
-pub(super) struct Selection {
-    title: String,
-    pub(super) rect: Rect2,
-    pub(super) target: Target,
+pub struct Selection {
+    pub title: String,
+    pub rect: core::Rect2,
+    pub target: Target,
 }
 
 pub struct SelectionSystem;
+
 impl SelectionSystem {
-    pub fn harvest(f: &mut Dataflow, mode: i32, p: Vec2) -> Result<(), super::CommandError> {
+    pub fn harvest(f: &mut core::dataflow::Dataflow, mode: i32, p: Vec2) -> Result<(), CommandError> {
         let Some(s) = SelectionSystem::select(f, mode, p) else {
-            return Err(super::CommandError::NotFound("Target not found"));
+            return Err(CommandError::NotFound("Target not found"));
         };
-        super::BreakableSystem::harvest(f, s)
+        breakable::BreakableSystem::harvest(f, s)
     }
 
-    pub(super) fn select(flow: &Dataflow, mode: i32, position: Vec2) -> Option<Selection> {
+    pub fn select(flow: &core::dataflow::Dataflow, mode: i32, position: Vec2) -> Option<Selection> {
         let coord = position.floor().as_ivec2();
-        use crate::types::SelectionMode;
+
         match i64::from(mode) {
-            SelectionMode::TILE => {
+            types::SelectionMode::TILE => {
                 let id = *flow.find_tile_with_point(coord)?;
                 let t = flow.get_tile(id).ok()?;
                 let archetype = flow.get_tile_archetype(t.archetype_id).ok()?;
-                let harvest = flow.find_resources::<BreakableResource>().ok()?;
+                let harvest = flow.find_resources::<breakable::BreakableResource>().ok()?;
                 let target = harvest
                     .borrow()
                     .ok()?
-                    .tiles
-                    .get(&t.archetype_id)
+                    .tile(t.archetype_id)
                     .map_or(Target::View, |info| Target::Tile(id, info.clone()));
                 Some(Selection {
                     title: archetype.display_name.clone(),
-                    rect: Rect2::new(coord.as_vec2(), coord.as_vec2() + Vec2::ONE),
+                    rect: core::Rect2::new(coord.as_vec2(), coord.as_vec2() + Vec2::ONE),
                     target,
                 })
             }
-            SelectionMode::BLOCK => {
+            types::SelectionMode::BLOCK => {
                 let id = *flow
                     .find_block_with_point(coord)
                     .or_else(|| flow.find_block_with_hint_point(position).min())?;
                 let b = flow.get_block(id).ok()?;
                 let archetype = flow.get_block_archetype(b.archetype_id).ok()?;
-                let harvest = flow.find_resources::<BreakableResource>().ok()?;
+                let harvest = flow.find_resources::<breakable::BreakableResource>().ok()?;
                 let target = harvest
                     .borrow()
                     .ok()?
-                    .blocks
-                    .get(&b.archetype_id)
-                    .map_or(Target::View, |drop| Target::Block(id, *drop));
+                    .block(b.archetype_id)
+                    .map_or(Target::View, |drop| Target::Block(id, drop));
                 Some(Selection {
                     title: archetype.display_name.clone(),
                     rect: archetype.hint_rect(b.coord),
                     target,
                 })
             }
-            SelectionMode::ENTITY => {
-                let drops = flow.find_resources::<ItemEntityResource>().ok()?;
+            types::SelectionMode::ENTITY => {
+                let drops = flow.find_resources::<item_entity::ItemEntityResource>().ok()?;
                 let drops = drops.borrow().ok()?;
-                let particles = flow.find_resources::<ParticleResource>().ok()?;
-                let particle_kind = particles.borrow().ok()?.archetype_id;
+
+                let particles = flow.find_resources::<particle::ParticleResource>().ok()?;
+                let particle_kind = particles.borrow().ok()?.archetype_id();
+
                 flow.find_entity_with_hint_point(position)
                     .filter_map(|id| {
                         let e = flow.get_entity(*id).ok()?;
                         let archetype = flow.get_entity_archetype(e.archetype_id).ok()?;
-                        let title = if let Some(item) = drops.drops.get(id) {
+                        let title = if let Some(item) = drops.get(*id) {
                             flow.get_item_archetype(item.archetype_id)
                                 .ok()?
                                 .display_name
                                 .clone()
                         } else if e.archetype_id == particle_kind
-                            || e.archetype_id == drops.archetype_id
+                            || e.archetype_id == drops.archetype_id()
                         {
                             return None;
                         } else {
@@ -104,7 +104,7 @@ impl SelectionSystem {
         }
     }
 
-    pub fn inspect(flow: &Dataflow, mode: i32, position: Vec2) -> VarDictionary {
+    pub fn inspect(flow: &core::dataflow::Dataflow, mode: i32, position: Vec2) -> VarDictionary {
         let Some(s) = Self::select(flow, mode, position) else {
             return Default::default();
         };

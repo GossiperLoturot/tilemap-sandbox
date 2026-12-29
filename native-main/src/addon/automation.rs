@@ -1,38 +1,37 @@
-use super::{industry::*, logistics::transport};
-use native_core::{
-    IVec2,
-    dataflow::{BlockId, Dataflow, DataflowError, InventoryId},
-};
+use glam::*;
+use native_core as core;
+
+use crate::addon::{industry, logistics};
 
 pub struct AutomationSystem;
 
 impl AutomationSystem {
-    pub fn process(flow: &mut Dataflow, ticks: u64) -> Result<(), DataflowError> {
+    pub fn process(flow: &mut core::dataflow::Dataflow, ticks: u64) -> Result<(), core::dataflow::DataflowError> {
         if ticks == 0 {
             return Ok(());
         }
-        let cell = flow.find_resources::<AutomationResource>()?;
+        let cell = flow.find_resources::<industry::AutomationResource>()?;
         let mut resource = cell.borrow_mut()?;
 
         // Positions and ownership cannot change during the catch-up loop.
         struct Machine {
             coord: IVec2,
-            id: BlockId,
+            id: core::dataflow::BlockId,
             kind: u16,
-            input: Option<InventoryId>,
-            processing: Option<InventoryId>,
-            output: InventoryId,
+            input: Option<core::dataflow::InventoryId>,
+            processing: Option<core::dataflow::InventoryId>,
+            output: core::dataflow::InventoryId,
         }
-        let mut order = Vec::with_capacity(resource.states.len());
-        for (&id, state) in &resource.states {
+        let mut order = Vec::with_capacity(resource.states().len());
+        for (&id, state) in resource.states() {
             if state.stop_requested && state.elapsed == 0 {
                 continue;
             }
             let block = flow.get_block(id)?;
-            let info = &resource.definitions[&block.archetype_id];
-            let input = info.inventory(flow, id, INPUT);
+            let info = &resource.definitions()[&block.archetype_id];
+            let input = info.inventory(flow, id, industry::INPUT);
             let output = if info.process.is_some() {
-                info.inventory(flow, id, OUTPUT)
+                info.inventory(flow, id, industry::OUTPUT)
             } else {
                 input
             };
@@ -43,17 +42,12 @@ impl AutomationSystem {
                     kind: block.archetype_id,
                     input,
                     output,
-                    processing: info.inventory(flow, id, PROCESSING),
+                    processing: info.inventory(flow, id, industry::PROCESSING),
                 });
             }
         }
         order.sort_unstable_by_key(|machine| (machine.coord.x, machine.coord.y));
         for _ in 0..ticks {
-            let AutomationResource {
-                definitions,
-                states,
-                ..
-            } = &mut *resource;
             'machine: for &Machine {
                 id,
                 kind,
@@ -63,10 +57,12 @@ impl AutomationSystem {
                 ..
             } in &order
             {
-                let Some(recipe) = &definitions[&kind].process else {
+                let Some((info, state)) = resource.definition_and_state_mut(kind, id) else {
                     continue;
                 };
-                let state = states.get_mut(&id).unwrap();
+                let Some(recipe) = &info.process else {
+                    continue;
+                };
                 if state.stop_requested && state.elapsed == 0 {
                     continue;
                 }
@@ -129,7 +125,7 @@ impl AutomationSystem {
                 state.elapsed = 0;
             }
 
-            transport(flow, &mut resource);
+            logistics::transport(flow, &mut resource);
         }
         Ok(())
     }

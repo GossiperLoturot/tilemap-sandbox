@@ -1,35 +1,51 @@
-use ahash::AHashMap;
-use native_core::{Rect2, Vec2, dataflow::*};
+use glam::*;
+use native_core as core;
 use rand::RngExt;
 
 #[derive(Clone, Copy, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ParticleSettings {
+pub struct ParticleSettings {
     pub lifetime_seconds: f32,
     pub scatter_density: f32,
 }
 
-pub(super) struct ParticleResource {
+pub struct ParticleResource {
     settings: ParticleSettings,
-    pub(super) archetype_id: u16,
-    pub(super) particles: AHashMap<EntityId, f32>,
+    archetype_id: u16,
+    particles: ahash::AHashMap<core::dataflow::EntityId, f32>,
 }
 
-impl Resource for ParticleResource {}
+impl core::dataflow::Resource for ParticleResource {}
 
 impl ParticleResource {
-    pub(super) fn new(archetype_id: u16, settings: ParticleSettings) -> Self {
+    pub fn new(archetype_id: u16, settings: ParticleSettings) -> Self {
         Self {
             archetype_id,
             settings,
             particles: Default::default(),
         }
     }
+
+    pub fn archetype_id(&self) -> u16 {
+        self.archetype_id
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = core::dataflow::EntityId> + '_ {
+        self.particles.keys().copied()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.particles.is_empty()
+    }
+
+    pub fn contains(&self, id: core::dataflow::EntityId) -> bool {
+        self.particles.contains_key(&id)
+    }
 }
 
-pub(super) struct ParticleEventHandler;
-impl EventHandler<EntityId> for ParticleEventHandler {
-    fn on_remove(&self, flow: &mut Dataflow, id: EntityId) {
+pub struct ParticleEventHandler;
+
+impl core::dataflow::EventHandler<core::dataflow::EntityId> for ParticleEventHandler {
+    fn on_remove(&self, flow: &mut core::dataflow::Dataflow, id: core::dataflow::EntityId) {
         flow.find_resources::<ParticleResource>()
             .unwrap()
             .borrow_mut()
@@ -40,11 +56,12 @@ impl EventHandler<EntityId> for ParticleEventHandler {
 }
 
 pub struct ParticleSystem;
+
 impl ParticleSystem {
-    pub(super) fn spawn(flow: &mut Dataflow, coord: Vec2) -> Result<EntityId, DataflowError> {
+    pub fn spawn(flow: &mut core::dataflow::Dataflow, coord: Vec2) -> Result<core::dataflow::EntityId, core::dataflow::DataflowError> {
         let cell = flow.find_resources::<ParticleResource>()?;
         let mut resource = cell.borrow_mut()?;
-        let id = flow.insert_entity(Entity {
+        let id = flow.insert_entity(core::dataflow::Entity {
             coord,
             archetype_id: resource.archetype_id,
             tick: flow.get_tick() as u32,
@@ -55,7 +72,7 @@ impl ParticleSystem {
         Ok(id)
     }
 
-    pub(super) fn scatter(flow: &mut Dataflow, rect: Rect2) {
+    pub fn scatter(flow: &mut core::dataflow::Dataflow, rect: core::Rect2) {
         // Cover the full sprite, including the canopy beyond a tree's footprint.
         let cell = flow.find_resources::<ParticleResource>().unwrap();
         let density = cell.borrow().unwrap().settings.scatter_density;
@@ -70,7 +87,7 @@ impl ParticleSystem {
         }
     }
 
-    pub fn process(flow: &mut Dataflow, delta_secs: f32) {
+    pub fn process(flow: &mut core::dataflow::Dataflow, delta_secs: f32) {
         let cell = flow.find_resources::<ParticleResource>().unwrap();
         let expired: Vec<_> = cell
             .borrow_mut()

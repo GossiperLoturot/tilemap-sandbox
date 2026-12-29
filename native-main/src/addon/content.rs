@@ -1,29 +1,21 @@
-use ahash::AHashMap;
-use godot::classes::{FileAccess, Image, Resource, Texture2D, file_access::ModeFlags};
+use glam::*;
 use godot::prelude::*;
-use native_core::{self as core, ContextBuilder, IVec2, Rect2, Vec2, dataflow};
-use serde::Deserialize;
+use native_core as core;
 
-use super::{
-    AnimalEventHandler, AnimalResource, DiscreteGenerator, Generator, GeneratorResource,
-    PlayerEventHandler, PlayerResource, PlayerSettings, PlayerSpawnResource, RandomGenerator,
-    WanderSettings,
-    breakable::{BreakableResource, TileHarvest},
-    industry::{AutomationEventHandler, AutomationInfo, AutomationResource, ProcessInfo},
-    inventory::{CatalogEntry, InventoryResource},
-    item_entity::{DropSettings, ItemEntityEventHandler, ItemEntityResource},
-    particle::{ParticleEventHandler, ParticleResource, ParticleSettings},
+use crate::addon::{
+    animal, breakable, generator, industry, inventory, item_entity, particle, player,
 };
 
 const PATH: &str = "res://content/world.toml";
-type Result<T> = std::result::Result<T, String>;
 
 #[cfg(test)]
 const STANDARD: &str = include_str!("../../../content/world.toml");
+
+type Result<T> = std::result::Result<T, String>;
+
 type Bounds = [[f32; 2]; 2];
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(serde::Deserialize)]
 struct Content {
     craft_limit: u32,
     ticks_per_cell: u32,
@@ -39,8 +31,7 @@ struct Content {
     generators: Vec<GeneratorDef>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(serde::Deserialize)]
 struct TileDef {
     id: String,
     display_name: String,
@@ -52,8 +43,7 @@ struct TileDef {
     harvest: Option<TileHarvestDef>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(serde::Deserialize)]
 struct BlockDef {
     id: String,
     display_name: String,
@@ -69,8 +59,7 @@ struct BlockDef {
     automation: Option<AutomationDef>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(serde::Deserialize)]
 struct EntityDef {
     id: String,
     display_name: String,
@@ -84,19 +73,18 @@ struct EntityDef {
     behavior: Option<Behavior>,
 }
 
-#[derive(Deserialize)]
-#[serde(remote = "dataflow::ItemKind", rename_all = "snake_case")]
+#[derive(serde::Deserialize)]
+#[serde(remote = "core::dataflow::ItemKind", rename_all = "snake_case")]
 enum ItemKindDef {
     Solid,
     Liquid,
     Energy,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(serde::Deserialize)]
 struct ItemDef {
     #[serde(default, deserialize_with = "ItemKindDef::deserialize")]
-    kind: dataflow::ItemKind,
+    kind: core::dataflow::ItemKind,
     id: String,
     display_name: String,
     icon: String,
@@ -104,8 +92,7 @@ struct ItemDef {
     description: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(serde::Deserialize)]
 struct SpriteDef {
     images: Vec<String>,
     #[serde(default)]
@@ -114,37 +101,33 @@ struct SpriteDef {
     is_loop: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Behavior {
-    Player(PlayerSettings),
-    Wander(WanderSettings),
-    ItemDrop(DropSettings),
-    BreakParticle(ParticleSettings),
+    Player(player::PlayerSettings),
+    Wander(animal::WanderSettings),
+    ItemDrop(item_entity::DropSettings),
+    BreakParticle(particle::ParticleSettings),
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(serde::Deserialize)]
 struct StackDef {
     item: String,
     amount: u32,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(serde::Deserialize)]
 struct TileHarvestDef {
     replacement: String,
     drop: Option<StackDef>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(serde::Deserialize)]
 struct BlockHarvestDef {
     drop: Option<StackDef>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(serde::Deserialize)]
 struct AutomationDef {
     #[serde(default)]
     role: String,
@@ -161,8 +144,7 @@ struct AutomationDef {
     rate: u32,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(serde::Deserialize)]
 struct RecipeDef {
     #[serde(default)]
     craft_score: u32,
@@ -174,7 +156,7 @@ struct RecipeDef {
     give: Vec<StackDef>,
 }
 
-#[derive(Deserialize)]
+#[derive(serde::Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 enum GeneratorDef {
     PerCell { target: String, probability: f32 },
@@ -190,24 +172,24 @@ enum Kind {
     Recipe,
 }
 
-type Ids<'a> = AHashMap<&'a str, (Kind, u16)>;
+type Ids<'a> = ahash::AHashMap<&'a str, (Kind, u16)>;
 
 struct Resolved {
     inventories: Vec<(String, core::InventoryInfo)>,
-    generators: Vec<Box<dyn Generator>>,
-    automation: AutomationResource,
-    inventory: InventoryResource,
-    harvest: BreakableResource,
-    player: (u16, PlayerSettings),
-    starting_items: Vec<dataflow::ItemStack>,
-    drop: (u16, DropSettings),
-    particle: (u16, ParticleSettings),
+    generators: Vec<Box<dyn generator::Generator>>,
+    automation: industry::AutomationResource,
+    inventory: inventory::InventoryResource,
+    harvest: breakable::BreakableResource,
+    player: (u16, player::PlayerSettings),
+    starting_items: Vec<core::dataflow::ItemStack>,
+    drop: (u16, item_entity::DropSettings),
+    particle: (u16, particle::ParticleSettings),
 }
 
-pub(crate) fn load_builder() -> Result<ContextBuilder> {
+pub fn load_builder() -> Result<core::ContextBuilder> {
     let load = || {
-        let mut file = FileAccess::open(PATH, ModeFlags::READ)
-            .ok_or_else(|| format!("open failed ({:?})", FileAccess::get_open_error()))?;
+        let mut file = godot::classes::FileAccess::open(PATH, godot::classes::file_access::ModeFlags::READ)
+            .ok_or_else(|| format!("open failed ({:?})", godot::classes::FileAccess::get_open_error()))?;
         let length = i64::try_from(file.get_length()).map_err(|err| err.to_string())?;
         let bytes = file.get_buffer(length);
         require(
@@ -257,10 +239,8 @@ impl Content {
 
     fn resolve(&self) -> Result<Resolved> {
         let ids = self.ids()?;
-        let mut harvest = BreakableResource {
-            tiles: AHashMap::new(),
-            blocks: AHashMap::new(),
-        };
+        let mut harvest_tiles = ahash::AHashMap::new();
+        let mut harvest_blocks = ahash::AHashMap::new();
 
         for tile in &self.tiles {
             let (_, id) = ids[tile.id.as_str()];
@@ -272,7 +252,7 @@ impl Content {
                     .as_ref()
                     .map(|stack| stack.resolve(&ids, &tile.id))
                     .transpose()?;
-                harvest.tiles.insert(id, TileHarvest { replacement, drop });
+                harvest_tiles.insert(id, breakable::TileHarvest { replacement, drop });
             }
         }
 
@@ -282,7 +262,7 @@ impl Content {
             .map(|recipe| recipe.resolve(&ids))
             .collect::<Result<Vec<_>>>()?;
         let mut catalog = Vec::new();
-        let mut definitions = AHashMap::new();
+        let mut definitions = ahash::AHashMap::new();
         for block in &self.blocks {
             let (_, id) = ids[block.id.as_str()];
             require(
@@ -299,7 +279,7 @@ impl Content {
                         block.id
                     ),
                 )?;
-                harvest.blocks.insert(
+                harvest_blocks.insert(
                     id,
                     info.drop
                         .as_ref()
@@ -381,7 +361,7 @@ impl Content {
         for item in &self.items {
             let (_, id) = ids[item.id.as_str()];
             validate_path(&item.id, &item.icon)?;
-            entries.push(CatalogEntry {
+            entries.push(inventory::CatalogEntry {
                 id,
                 icon: item.icon.clone(),
             });
@@ -421,25 +401,29 @@ impl Content {
             self.ticks_per_cell > 0 && self.craft_limit > 0,
             "invalid industry settings",
         )?;
-        let mut automation =
-            AutomationResource::new(catalog, definitions, item_priorities, recipes);
-        automation.craft_limit = self.craft_limit;
-        automation.ticks_per_cell = self.ticks_per_cell;
+        let automation = industry::AutomationResource::new(
+            self.craft_limit,
+            self.ticks_per_cell,
+            catalog,
+            definitions,
+            item_priorities,
+            recipes,
+        );
         let mut inventories = vec![(
             "inventory_global".to_owned(),
             core::InventoryInfo {
-                kind: dataflow::ItemKind::Solid,
+                kind: core::dataflow::ItemKind::Solid,
                 max_variety: 65536,
                 max_stack: 64,
             },
         )];
-        for (id, _) in &automation.catalog {
-            let info = &automation.definitions[id];
+        for (id, _) in automation.catalog() {
+            let info = &automation.definitions()[id];
             let name = format!("inventory_block:{}", self.blocks[*id as usize].id);
             inventories.push((
                 name,
                 core::InventoryInfo {
-                    kind: dataflow::ItemKind::Solid,
+                    kind: core::dataflow::ItemKind::Solid,
                     max_variety: info.max_variety,
                     max_stack: info.max_stack,
                 },
@@ -455,8 +439,8 @@ impl Content {
             inventories,
             generators,
             automation,
-            inventory: InventoryResource::new(entries),
-            harvest,
+            inventory: inventory::InventoryResource::new(entries),
+            harvest: breakable::BreakableResource::new(harvest_tiles, harvest_blocks),
             player,
             starting_items,
             drop: drop.ok_or("missing entity with item_drop behavior")?,
@@ -464,9 +448,9 @@ impl Content {
         })
     }
 
-    fn into_builder(self) -> Result<ContextBuilder> {
+    fn into_builder(self) -> Result<core::ContextBuilder> {
         let resolved = self.resolve()?;
-        let mut builder = ContextBuilder::new();
+        let mut builder = core::ContextBuilder::new();
         for tile in self.tiles {
             let sprites = load_sprites(&tile.id, tile.sprites)?;
             builder.add_tile(tile.id, move |_| core::TileInfo {
@@ -480,7 +464,7 @@ impl Content {
         for block in self.blocks {
             let sprites = load_sprites(&block.id, block.sprites)?;
             let event_handler = if block.automation.is_some() {
-                core::EventHandler::new(AutomationEventHandler)
+                core::EventHandler::new(industry::AutomationEventHandler)
             } else {
                 core::EventHandler::default()
             };
@@ -498,12 +482,12 @@ impl Content {
         for entity in self.entities {
             let sprites = load_sprites(&entity.id, entity.sprites)?;
             let event_handler = match entity.behavior {
-                Some(Behavior::Player(_)) => core::EventHandler::new(PlayerEventHandler),
+                Some(Behavior::Player(_)) => core::EventHandler::new(player::PlayerEventHandler),
                 Some(Behavior::Wander(settings)) => {
-                    core::EventHandler::new(AnimalEventHandler(settings))
+                    core::EventHandler::new(animal::AnimalEventHandler(settings))
                 }
-                Some(Behavior::ItemDrop(_)) => core::EventHandler::new(ItemEntityEventHandler),
-                Some(Behavior::BreakParticle(_)) => core::EventHandler::new(ParticleEventHandler),
+                Some(Behavior::ItemDrop(_)) => core::EventHandler::new(item_entity::ItemEntityEventHandler),
+                Some(Behavior::BreakParticle(_)) => core::EventHandler::new(particle::ParticleEventHandler),
                 None => core::EventHandler::default(),
             };
             builder.add_entity(entity.id, move |_| core::EntityInfo {
@@ -517,10 +501,10 @@ impl Content {
             });
         }
         for item in self.items {
-            let icon = try_load::<Resource>(&item.icon)
+            let icon = try_load::<godot::classes::Resource>(&item.icon)
                 .map_err(|err| format!("{}: cannot load icon {}: {err}", item.id, item.icon))?;
             require(
-                icon.clone().try_cast::<Image>().is_ok() || icon.try_cast::<Texture2D>().is_ok(),
+                icon.clone().try_cast::<godot::classes::Image>().is_ok() || icon.try_cast::<godot::classes::Texture2D>().is_ok(),
                 format_args!(
                     "{}: icon {} must be an Image or Texture2D",
                     item.id, item.icon
@@ -547,24 +531,24 @@ impl Content {
         for (name, inventory) in inventories {
             builder.add_inventory(name, move |_| inventory);
         }
-        builder.add_resource(move |_| GeneratorResource::new(generators));
+        builder.add_resource(move |_| generator::GeneratorResource::new(generators));
         builder.add_resource(move |_| automation);
         builder.add_resource(move |_| inventory);
-        builder.add_resource(move |_| super::inventory::StartingItems(starting_items));
+        builder.add_resource(move |_| inventory::StartingItems(starting_items));
         builder.add_resource(move |_| harvest);
-        builder.add_resource(move |_| PlayerResource::new(player.1));
+        builder.add_resource(move |_| player::PlayerResource::new(player.1));
         builder.add_resource(move |_| {
-            PlayerSpawnResource::new(player.0, Vec2::from_array(player.1.spawn))
+            player::PlayerSpawnResource::new(player.0, Vec2::from_array(player.1.spawn))
         });
-        builder.add_resource(|_| AnimalResource::new());
-        builder.add_resource(move |_| ItemEntityResource::new(drop.0, drop.1));
-        builder.add_resource(move |_| ParticleResource::new(particle.0, particle.1));
+        builder.add_resource(|_| animal::AnimalResource::new());
+        builder.add_resource(move |_| item_entity::ItemEntityResource::new(drop.0, drop.1));
+        builder.add_resource(move |_| particle::ParticleResource::new(particle.0, particle.1));
         Ok(builder)
     }
 }
 
 impl RecipeDef {
-    fn resolve(&self, ids: &Ids<'_>) -> Result<ProcessInfo> {
+    fn resolve(&self, ids: &Ids<'_>) -> Result<industry::ProcessInfo> {
         require(
             self.ticks > 0 && !self.give.is_empty(),
             format_args!(
@@ -590,7 +574,7 @@ impl RecipeDef {
                 self.id
             ),
         )?;
-        Ok(ProcessInfo {
+        Ok(industry::ProcessInfo {
             score: self.craft_score,
             machine: self
                 .required_machine
@@ -608,11 +592,11 @@ impl AutomationDef {
     fn resolve(
         &self,
         ids: &Ids<'_>,
-        recipes: &[ProcessInfo],
+        recipes: &[industry::ProcessInfo],
         owner: &str,
         size: [i32; 2],
         inventory_archetype_id: u16,
-    ) -> Result<AutomationInfo> {
+    ) -> Result<industry::AutomationInfo> {
         require(
             matches!(self.role.as_str(), "" | "inlet" | "assembler"),
             format_args!("{owner}: unknown role"),
@@ -631,7 +615,7 @@ impl AutomationDef {
                     .is_some_and(|recipe| recipe.take.is_empty()),
             format_args!("{owner}: an input port requires an input inventory"),
         )?;
-        let info = AutomationInfo {
+        let info = industry::AutomationInfo {
             inventory_archetype_id,
             role: self.role.clone(),
             belt: self.belt,
@@ -652,13 +636,13 @@ impl AutomationDef {
 }
 
 impl StackDef {
-    fn resolve(&self, ids: &Ids<'_>, owner: &str) -> Result<dataflow::ItemStack> {
+    fn resolve(&self, ids: &Ids<'_>, owner: &str) -> Result<core::dataflow::ItemStack> {
         require(
             self.amount > 0,
             format_args!("{owner}: amount for {} must be positive", self.item),
         )?;
         let archetype_id = lookup(ids, &self.item, Kind::Item, owner)?;
-        Ok(dataflow::ItemStack {
+        Ok(core::dataflow::ItemStack {
             archetype_id,
             amount: self.amount,
         })
@@ -671,7 +655,7 @@ impl GeneratorDef {
         ids: &Ids<'_>,
         content: &Content,
         index: usize,
-    ) -> Result<Box<dyn Generator>> {
+    ) -> Result<Box<dyn generator::Generator>> {
         let owner = format!("generators[{}]", index + 1);
         match self {
             Self::PerCell {
@@ -689,17 +673,17 @@ impl GeneratorDef {
                         "{owner}: expected a tile or block ID, got {target}"
                     ));
                 };
-                Ok(Box::new(DiscreteGenerator {
+                Ok(Box::new(generator::DiscreteGenerator {
                     probability: *probability,
-                    sample_fn: move |flow: &mut dataflow::Dataflow, coord| {
+                    sample_fn: move |flow: &mut core::dataflow::Dataflow, coord| {
                         if kind == Kind::Tile {
-                            let _ = flow.insert_tile(dataflow::Tile {
+                            let _ = flow.insert_tile(core::dataflow::Tile {
                                 archetype_id,
                                 coord,
                                 ..Default::default()
                             });
                         } else {
-                            let _ = flow.insert_block(dataflow::Block {
+                            let _ = flow.insert_block(core::dataflow::Block {
                                 archetype_id,
                                 coord,
                                 ..Default::default()
@@ -721,10 +705,10 @@ impl GeneratorDef {
                     ),
                     format_args!("{owner}: {target} requires a special spawn system"),
                 )?;
-                Ok(Box::new(RandomGenerator {
+                Ok(Box::new(generator::RandomGenerator {
                     probability: *density,
-                    sample_fn: move |flow: &mut dataflow::Dataflow, coord| {
-                        let _ = flow.insert_entity(dataflow::Entity {
+                    sample_fn: move |flow: &mut core::dataflow::Dataflow, coord| {
+                        let _ = flow.insert_entity(core::dataflow::Entity {
                             archetype_id,
                             coord,
                             ..Default::default()
@@ -779,8 +763,8 @@ fn valid_range([min, max]: [f32; 2]) -> bool {
     min >= 0.0 && max.is_finite() && positive(max - min)
 }
 
-fn rect([min, max]: Bounds) -> Rect2 {
-    Rect2::new(Vec2::from_array(min), Vec2::from_array(max))
+fn rect([min, max]: Bounds) -> core::Rect2 {
+    core::Rect2::new(Vec2::from_array(min), Vec2::from_array(max))
 }
 
 fn validate_geometry(id: &str, rendering: Bounds, collision: Option<Bounds>) -> Result<()> {
@@ -832,19 +816,11 @@ fn load_sprites(id: &str, sprites: Vec<SpriteDef>) -> Result<Vec<core::SpriteInf
                 .images
                 .into_iter()
                 .map(|path| {
-                    let image = try_load::<Image>(&path)
+                    let image = try_load::<godot::classes::Image>(&path)
                         .map_err(|err| format!("{id}: cannot load sprite {path}: {err}"))?;
                     require(
                         !image.is_empty() && !image.is_compressed(),
                         format_args!("{id}: sprite {path} must be an uncompressed, nonempty Image"),
-                    )?;
-                    let max = core::view::MAX_SPRITE_FRAME_SIZE;
-                    require(
-                        u32::try_from(image.get_width()).is_ok_and(|width| width <= max)
-                            && u32::try_from(image.get_height()).is_ok_and(|height| height <= max),
-                        format_args!(
-                            "{id}: sprite {path} exceeds the {max}×{max} frame size limit"
-                        ),
                     )?;
                     Ok(image)
                 })
@@ -859,11 +835,11 @@ fn load_sprites(id: &str, sprites: Vec<SpriteDef>) -> Result<Vec<core::SpriteInf
 }
 
 #[cfg(test)]
-pub(super) fn automation_test_content() -> (
+pub fn automation_test_content() -> (
     Vec<String>,
     Vec<String>,
-    AutomationResource,
-    Vec<dataflow::InventoryInfo>,
+    industry::AutomationResource,
+    Vec<core::dataflow::InventoryInfo>,
 ) {
     let mut content = Content::parse(STANDARD).unwrap();
     content.blocks.retain(|block| block.automation.is_some());
@@ -882,7 +858,7 @@ pub(super) fn automation_test_content() -> (
     let inventories = resolved
         .inventories
         .into_iter()
-        .map(|(_, info)| dataflow::InventoryInfo {
+        .map(|(_, info)| core::dataflow::InventoryInfo {
             kind: info.kind,
             max_variety: info.max_variety,
             max_stack: info.max_stack,
@@ -893,33 +869,35 @@ pub(super) fn automation_test_content() -> (
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use native_core as core;
+
+    use crate::addon::content;
 
     #[test]
     fn item_kinds_default_to_solid() {
         let base = "id = 'test'\ndisplay_name = 'Test'\nicon = 'test.png'\n";
         assert_eq!(
-            toml::from_str::<ItemDef>(base).unwrap().kind,
-            dataflow::ItemKind::Solid
+            toml::from_str::<content::ItemDef>(base).unwrap().kind,
+            core::dataflow::ItemKind::Solid
         );
         for (name, kind) in [
-            ("liquid", dataflow::ItemKind::Liquid),
-            ("energy", dataflow::ItemKind::Energy),
+            ("liquid", core::dataflow::ItemKind::Liquid),
+            ("energy", core::dataflow::ItemKind::Energy),
         ] {
-            let def: ItemDef = toml::from_str(&format!("{base}kind = '{name}'")).unwrap();
+            let def: content::ItemDef = toml::from_str(&format!("{base}kind = '{name}'")).unwrap();
             assert_eq!(def.kind, kind);
         }
     }
 
     #[test]
     fn bundled_content_resolves() {
-        let content = Content::parse(STANDARD).unwrap();
+        let content = content::Content::parse(content::STANDARD).unwrap();
         let resolved = content.resolve().unwrap();
         assert_eq!(resolved.generators.len(), 8);
-        assert_eq!(resolved.automation.catalog.len(), 6);
-        assert_eq!(resolved.harvest.tiles.len(), 1);
-        assert_eq!(resolved.harvest.blocks.len(), 5);
-        assert_eq!(resolved.inventory.entries.len(), 14);
+        assert_eq!(resolved.automation.catalog().len(), 6);
+        assert_eq!(resolved.harvest.tiles().len(), 1);
+        assert_eq!(resolved.harvest.blocks().len(), 5);
+        assert_eq!(resolved.inventory.entries().len(), 14);
         assert_eq!(resolved.starting_items.len(), 7);
     }
 
@@ -970,8 +948,8 @@ mod tests {
             ),
             ("probability = 0.75", "probability = nan", "generators[1]"),
         ] {
-            let source = STANDARD.replacen(old, new, 1);
-            let err = Content::parse(&source)
+            let source = content::STANDARD.replacen(old, new, 1);
+            let err = content::Content::parse(&source)
                 .and_then(|content| content.resolve())
                 .err()
                 .unwrap();

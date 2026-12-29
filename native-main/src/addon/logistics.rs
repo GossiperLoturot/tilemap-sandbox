@@ -1,32 +1,36 @@
-use super::{CommandError, ItemEntitySystem, industry::*};
-use ahash::AHashMap;
-use native_core::{IVec2, Vec2, dataflow::*};
+use glam::*;
+use godot::prelude::*;
+use native_core as core;
+
+use crate::addon::{CommandError, industry, inventory, item_entity};
+use crate::types;
+
 type Outcome = Result<(), CommandError>;
-use godot::prelude::{PackedVector2Array, Vector2};
-use std::collections::HashSet;
-type R = AutomationResource;
-fn def<'a>(f: &Dataflow, r: &'a R, id: BlockId) -> &'a AutomationInfo {
-    &r.definitions[&f.get_block(id).unwrap().archetype_id]
+type R = industry::AutomationResource;
+
+fn def<'a>(f: &core::dataflow::Dataflow, r: &'a R, id: core::dataflow::BlockId) -> &'a industry::AutomationInfo {
+    r.definition(f.get_block(id).unwrap().archetype_id).unwrap()
 }
-pub(crate) fn can_connect(f: &Dataflow, path: &[IVec2]) -> bool {
+
+pub fn can_connect(f: &core::dataflow::Dataflow, path: &[IVec2]) -> bool {
     validate_connection(f, path).is_ok()
 }
 
 fn validate_connection(
-    f: &Dataflow,
+    f: &core::dataflow::Dataflow,
     path: &[IVec2],
-) -> Result<(BlockId, BlockId, ItemStack, u32), CommandError> {
+) -> Result<(core::dataflow::BlockId, core::dataflow::BlockId, core::dataflow::ItemStack, u32), CommandError> {
     if path.len() < 2 {
         return Err("Select a destination".into());
     }
-    let from = find_equipment(f, path[0])?;
-    let to = find_equipment(f, *path.last().unwrap())?;
+    let from = industry::find_equipment(f, path[0])?;
+    let to = industry::find_equipment(f, *path.last().unwrap())?;
     let cell = f.find_resources::<R>().unwrap();
     let r = cell.borrow().unwrap();
     if from == to
         || !def(f, &r, from).output
         || !def(f, &r, to).input
-        || r.net.edges.iter().any(|e| e.from == from && e.to == to)
+        || r.net().edges().iter().any(|e| e.from == from && e.to == to)
     {
         return Err("Cannot connect these endpoints".into());
     }
@@ -40,17 +44,17 @@ fn validate_connection(
             .saturating_add(p[0].y.abs_diff(p[1].y));
     }
     let belt = r
-        .definitions
+        .definitions()
         .values()
         .find(|i| i.belt)
         .ok_or("Belt is not defined")?;
-    let cost = ItemStack {
+    let cost = core::dataflow::ItemStack {
         archetype_id: belt.item_id,
         amount: 1,
     };
-    let duration = (dist.saturating_mul(r.ticks_per_cell) / belt.rate).max(1);
+    let duration = (dist.saturating_mul(r.ticks_per_cell()) / belt.rate).max(1);
     if f.get_item_amount(
-        crate::addon::inventory::global(f).unwrap(),
+        inventory::global(f).unwrap(),
         cost.archetype_id,
     )
     .unwrap_or_default()
@@ -61,40 +65,29 @@ fn validate_connection(
     Ok((from, to, cost, duration))
 }
 
-pub(crate) fn link(f: &mut Dataflow, path: Vec<IVec2>) -> Result<i64, CommandError> {
+pub fn link(f: &mut core::dataflow::Dataflow, path: Vec<IVec2>) -> Result<i64, CommandError> {
     let (from, to, cost, duration) = validate_connection(f, &path)?;
     let cell = f.find_resources::<R>().unwrap();
     let mut r = cell.borrow_mut().unwrap();
-    f.remove_item(crate::addon::inventory::global(f).unwrap(), cost)
+    f.remove_item(inventory::global(f).unwrap(), cost)
         .map_err(|_| CommandError::MissingItems("Not enough belts"))?;
-    r.net.serial += 1;
-    let id = r.net.serial;
-    r.net.edges.push(Edge {
-        from,
-        to,
-        path,
-        cost,
-        duration,
-        left: 0,
-        waiting: 0,
-        cargo: None,
-        id,
-    });
+    let id = r.net_mut().push_edge(from, to, path, cost, duration);
     Ok(id)
 }
-pub(crate) fn unlink(f: &mut Dataflow, id: i64) -> Outcome {
+
+pub fn unlink(f: &mut core::dataflow::Dataflow, id: i64) -> Outcome {
     let cell = f.find_resources::<R>().unwrap();
     let mut r = cell.borrow_mut().unwrap();
     let i = r
-        .net
-        .edges
+        .net()
+        .edges()
         .iter()
         .position(|e| e.id == id)
         .ok_or("Line not found")?;
-    let pos = r.net.edges[i].path[0].as_vec2() + Vec2::splat(0.5);
+    let pos = r.net().edges()[i].path[0].as_vec2() + Vec2::splat(0.5);
     let mut drops = vec![];
-    for item in r.net.edges[i].refund() {
-        match ItemEntitySystem::spawn(f, pos, item) {
+    for item in r.net().edges()[i].refund() {
+        match item_entity::ItemEntitySystem::spawn(f, pos, item) {
             Ok(d) => drops.push(d),
             Err(_) => {
                 for d in drops {
@@ -104,50 +97,53 @@ pub(crate) fn unlink(f: &mut Dataflow, id: i64) -> Outcome {
             }
         }
     }
-    r.net.edges.remove(i);
+    r.net_mut().remove_edge(i);
     for d in drops {
-        super::item_entity::recover(f, d);
+        item_entity::recover(f, d);
     }
     Ok(())
 }
-pub(super) fn transport(f: &mut Dataflow, r: &mut R) {
-    let count = r.net.edges.len();
+
+pub fn transport(f: &mut core::dataflow::Dataflow, r: &mut R) {
+    let count = r.net().edges().len();
     if count == 0 {
         return;
     }
-    let base = crate::addon::inventory::global(f).unwrap();
-    let mut used = AHashMap::<BlockId, u32>::new();
+    let base = inventory::global(f).unwrap();
+    let mut used = ahash::AHashMap::<core::dataflow::BlockId, u32>::new();
     // Start after the last successful edge per sender. Oldest blocked cargo arrives first.
     let mut indices: Vec<_> = (0..count).collect();
     for arrival in [false, true] {
         if arrival {
             indices.sort_unstable_by_key(|&i| {
-                let e = &r.net.edges[i];
+                let e = &r.net().edges()[i];
                 (std::cmp::Reverse(e.waiting), e.id)
             });
         } else {
             indices.sort_unstable_by_key(|&i| {
-                let e = &r.net.edges[i];
-                (e.from, e.id <= r.states[&e.from].last_sent, e.id)
+                let e = &r.net().edges()[i];
+                (e.from, e.id <= r.states()[&e.from].last_sent, e.id)
             });
         }
         for &i in &indices {
-            let e = &r.net.edges[i];
-            let (a, b) = (e.from, e.to);
-            let state = &r.states[&a];
-            if state.stop_requested || r.states[&b].stop_requested {
+            let (a, b, cargo) = {
+                let e = &r.net().edges()[i];
+                (e.from, e.to, e.cargo)
+            };
+            if r.states()[&a].stop_requested || r.states()[&b].stop_requested {
                 continue;
             }
-            let src = def(f, r, a);
-            let dst = def(f, r, b);
             if arrival {
-                let Some(item) = e.cargo else { continue };
-                let dest = if dst.role == "inlet" {
-                    base
-                } else {
-                    dst.inventory(f, b, INPUT).unwrap()
+                let Some(item) = cargo else { continue };
+                let dest = {
+                    let dst = def(f, r, b);
+                    if dst.role == "inlet" {
+                        base
+                    } else {
+                        dst.inventory(f, b, industry::INPUT).unwrap()
+                    }
                 };
-                let e = &mut r.net.edges[i];
+                let e = &mut r.net_mut().edges_mut()[i];
                 e.left = e.left.saturating_sub(1);
                 if e.left == 0 {
                     if f.insert_item(dest, item).is_ok() {
@@ -157,13 +153,15 @@ pub(super) fn transport(f: &mut Dataflow, r: &mut R) {
                         e.waiting = e.waiting.saturating_add(1);
                     }
                 }
-            } else if e.cargo.is_none() {
+            } else if cargo.is_none() {
+                let src = def(f, r, a);
+                let dst = def(f, r, b);
                 let budget = used.entry(a).or_default();
                 if *budget >= src.rate {
                     continue;
                 }
                 let inv = src
-                    .inventory(f, a, if src.process.is_some() { OUTPUT } else { INPUT })
+                    .inventory(f, a, if src.process.is_some() { industry::OUTPUT } else { industry::INPUT })
                     .unwrap();
                 let Some(stack) = f
                     .get_inventory(inv)
@@ -171,20 +169,21 @@ pub(super) fn transport(f: &mut Dataflow, r: &mut R) {
                     .stacks
                     .iter()
                     .filter(|s| dst.accepts_item(s.archetype_id))
-                    .min_by_key(|s| r.item_priorities[s.archetype_id as usize])
+                    .min_by_key(|s| r.item_priorities()[s.archetype_id as usize])
                 else {
                     continue;
                 };
-                let item = ItemStack {
+                let item = core::dataflow::ItemStack {
                     amount: 1,
                     ..*stack
                 };
                 if f.remove_item(inv, item).is_ok() {
-                    let e = &mut r.net.edges[i];
+                    let e = &mut r.net_mut().edges_mut()[i];
+                    let edge_id = e.id;
                     e.cargo = Some(item);
                     e.left = e.duration;
                     *budget += 1;
-                    r.states.get_mut(&a).unwrap().last_sent = e.id;
+                    r.state_mut(a).unwrap().last_sent = edge_id;
                 }
             }
         }
@@ -192,13 +191,13 @@ pub(super) fn transport(f: &mut Dataflow, r: &mut R) {
 }
 
 // Reachability starts only at real sources. Cycles alone cannot certify supply.
-pub(in crate::addon) fn supplied(f: &Dataflow, r: &R) -> HashSet<u16> {
-    let mut reach = HashSet::new();
-    let mut result = HashSet::new();
+pub fn supplied(f: &core::dataflow::Dataflow, r: &R) -> ahash::AHashSet<u16> {
+    let mut reach = ahash::AHashSet::new();
+    let mut result = ahash::AHashSet::new();
     loop {
         let n = reach.len();
-        for e in &r.net.edges {
-            if r.states[&e.from].stop_requested || r.states[&e.to].stop_requested {
+        for e in r.net().edges() {
+            if r.states()[&e.from].stop_requested || r.states()[&e.to].stop_requested {
                 continue;
             }
             let src = def(f, r, e.from);
@@ -224,14 +223,12 @@ pub(in crate::addon) fn supplied(f: &Dataflow, r: &R) -> HashSet<u16> {
     }
     result
 }
-use crate::types::LineInfo;
-use godot::prelude::{Array, Gd};
 
-pub(crate) fn lines(f: &Dataflow, id: Option<i64>) -> Array<Gd<LineInfo>> {
+pub fn lines(f: &core::dataflow::Dataflow, id: Option<i64>) -> Array<Gd<types::LineInfo>> {
     let c = f.find_resources::<R>().unwrap();
     let r = c.borrow().unwrap();
-    r.net
-        .edges
+    r.net()
+        .edges()
         .iter()
         .filter(|e| id.is_none_or(|i| i == e.id))
         .map(|e| {
@@ -241,7 +238,7 @@ pub(crate) fn lines(f: &Dataflow, id: Option<i64>) -> Array<Gd<LineInfo>> {
                 .map(|p| Vector2::new(p.x as f32 + 0.5, p.y as f32 + 0.5))
                 .collect();
 
-            LineInfo::make(
+            types::LineInfo::make(
                 e.id,
                 path,
                 if e.cargo.is_some() {

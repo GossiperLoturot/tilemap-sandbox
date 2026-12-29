@@ -1,5 +1,7 @@
 use glam::*;
-use native_core::*;
+use native_core as core;
+
+use crate::addon::movement;
 
 const IDLE_VARIANT: u16 = 0;
 const WALK_VARIANT: u16 = 1;
@@ -15,11 +17,9 @@ pub enum AnimalDataState {
 }
 
 pub struct AnimalData {
-    pub entity_id: dataflow::EntityId,
-    pub min_rest_secs: f32,
-    pub max_rest_secs: f32,
-    pub min_distance: f32,
-    pub max_distance: f32,
+    pub entity_id: core::dataflow::EntityId,
+    pub rest_secs: [f32; 2],
+    pub distance: [f32; 2],
     pub speed: f32,
     pub state: AnimalDataState,
 }
@@ -36,46 +36,44 @@ impl AnimalResource {
     }
 }
 
-impl dataflow::Resource for AnimalResource {}
+impl core::dataflow::Resource for AnimalResource {}
 
 // event handler
 
 #[derive(Clone, Copy, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct WanderSettings {
+pub struct WanderSettings {
     pub speed: f32,
     pub rest_seconds: [f32; 2],
     pub distance: [f32; 2],
 }
 
-pub(super) struct AnimalEventHandler(pub WanderSettings);
+pub struct AnimalEventHandler(pub WanderSettings);
 
-impl dataflow::EventHandler<dataflow::EntityId> for AnimalEventHandler {
-    fn on_insert(&self, dataflow: &mut dataflow::Dataflow, id: dataflow::EntityId) {
+impl core::dataflow::EventHandler<core::dataflow::EntityId> for AnimalEventHandler {
+    fn on_insert(&self, dataflow: &mut core::dataflow::Dataflow, id: core::dataflow::EntityId) {
         let resource = dataflow.find_resources::<AnimalResource>().unwrap();
         let mut resource = resource
             .borrow_mut()
-            .map_err(dataflow::DataflowError::from)
+            .map_err(core::dataflow::DataflowError::from)
             .unwrap();
 
         resource.storage.push(AnimalData {
             entity_id: id,
-            min_rest_secs: self.0.rest_seconds[0],
-            max_rest_secs: self.0.rest_seconds[1],
-            min_distance: self.0.distance[0],
-            max_distance: self.0.distance[1],
+            rest_secs: self.0.rest_seconds,
+            distance: self.0.distance,
             speed: self.0.speed,
             state: AnimalDataState::Init,
         });
     }
 
-    fn on_remove(&self, dataflow: &mut dataflow::Dataflow, id: dataflow::EntityId) {
+    fn on_remove(&self, dataflow: &mut core::dataflow::Dataflow, id: core::dataflow::EntityId) {
         let resource = dataflow.find_resources::<AnimalResource>().unwrap();
         let mut resource = resource
             .borrow_mut()
-            .map_err(dataflow::DataflowError::from)
+            .map_err(core::dataflow::DataflowError::from)
             .unwrap();
 
+        // TODO: This is O(n).
         let index = resource
             .storage
             .iter()
@@ -91,13 +89,13 @@ pub struct AnimalSystem;
 
 impl AnimalSystem {
     pub fn process(
-        dataflow: &mut dataflow::Dataflow,
+        dataflow: &mut core::dataflow::Dataflow,
         delta_secs: f32,
-    ) -> Result<(), dataflow::DataflowError> {
+    ) -> Result<(), core::dataflow::DataflowError> {
         let resource = dataflow.find_resources::<AnimalResource>()?;
         let mut resource = resource
             .borrow_mut()
-            .map_err(dataflow::DataflowError::from)?;
+            .map_err(core::dataflow::DataflowError::from)?;
 
         let rng = &mut rand::rng();
         for data in resource.storage.iter_mut() {
@@ -115,7 +113,7 @@ impl AnimalSystem {
                         .modify_entity_tick(data.entity_id, dataflow.get_tick() as u32)
                         .unwrap();
                     let wait_secs =
-                        rand::RngExt::random_range(rng, data.min_rest_secs..data.max_rest_secs);
+                        rand::RngExt::random_range(rng, data.rest_secs[0]..data.rest_secs[1]);
                     data.state = AnimalDataState::Wait(wait_secs);
                 }
                 AnimalDataState::Wait(wait_secs) => {
@@ -135,7 +133,7 @@ impl AnimalSystem {
                         .unwrap();
                     let angle = rand::RngExt::random_range(rng, 0.0..std::f32::consts::PI * 2.0);
                     let distance =
-                        rand::RngExt::random_range(rng, data.min_distance..data.max_distance);
+                        rand::RngExt::random_range(rng, data.distance[0]..data.distance[1]);
                     let destination = entity.coord + Vec2::from_angle(angle) * distance;
                     data.state = AnimalDataState::Trip(destination);
                 }
@@ -147,7 +145,7 @@ impl AnimalSystem {
                         let velocity = distance.min(data.speed * delta_secs);
                         let step_target = entity.coord + direction * velocity;
                         let new_coord =
-                            super::movement::limit_movement(dataflow, &entity, step_target);
+                            movement::limit_movement(dataflow, &entity, step_target);
                         dataflow.move_entity(data.entity_id, new_coord).unwrap();
                         if new_coord != step_target {
                             data.state = AnimalDataState::WaitStart;

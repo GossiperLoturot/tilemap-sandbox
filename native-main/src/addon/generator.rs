@@ -1,15 +1,15 @@
 use glam::*;
-use native_core::*;
+use native_core as core;
 
 pub trait Generator {
-    fn generate(&self, dataflow: &mut dataflow::Dataflow, broad_rect: IRect2);
+    fn generate(&self, dataflow: &mut core::dataflow::Dataflow, broad_rect: core::IRect2);
 }
 
 // method for generating
 
 pub struct DiscreteGenerator<F>
 where
-    F: Fn(&mut dataflow::Dataflow, IVec2),
+    F: Fn(&mut core::dataflow::Dataflow, IVec2),
 {
     pub probability: f32,
     pub sample_fn: F,
@@ -17,9 +17,9 @@ where
 
 impl<F> Generator for DiscreteGenerator<F>
 where
-    F: Fn(&mut dataflow::Dataflow, IVec2),
+    F: Fn(&mut core::dataflow::Dataflow, IVec2),
 {
-    fn generate(&self, dataflow: &mut dataflow::Dataflow, broad_rect: IRect2) {
+    fn generate(&self, dataflow: &mut core::dataflow::Dataflow, broad_rect: core::IRect2) {
         if self.probability == 0.0 {
             return;
         }
@@ -42,7 +42,7 @@ where
 
 pub struct RandomGenerator<F>
 where
-    F: Fn(&mut dataflow::Dataflow, Vec2),
+    F: Fn(&mut core::dataflow::Dataflow, Vec2),
 {
     pub probability: f32,
     pub sample_fn: F,
@@ -50,9 +50,9 @@ where
 
 impl<F> Generator for RandomGenerator<F>
 where
-    F: Fn(&mut dataflow::Dataflow, Vec2),
+    F: Fn(&mut core::dataflow::Dataflow, Vec2),
 {
-    fn generate(&self, dataflow: &mut dataflow::Dataflow, broad_rect: IRect2) {
+    fn generate(&self, dataflow: &mut core::dataflow::Dataflow, broad_rect: core::IRect2) {
         let rng = &mut rand::rng();
 
         let generate_count = (broad_rect.volume() as f32 * self.probability) as i32;
@@ -72,7 +72,7 @@ where
 
 pub struct GeneratorResource {
     generators: Vec<Box<dyn Generator>>,
-    rect: Option<IRect2>,
+    rect: Option<core::IRect2>,
     visited: ahash::AHashSet<IVec2>,
 }
 
@@ -86,7 +86,7 @@ impl GeneratorResource {
     }
 }
 
-impl dataflow::Resource for GeneratorResource {}
+impl core::dataflow::Resource for GeneratorResource {}
 
 // system
 
@@ -96,14 +96,14 @@ impl GeneratorSystem {
     const CHUNK_SIZE: u32 = 32;
 
     pub fn generate(
-        dataflow: &mut dataflow::Dataflow,
-        rect: Rect2,
-    ) -> Result<(), dataflow::DataflowError> {
+        dataflow: &mut core::dataflow::Dataflow,
+        rect: core::Rect2,
+    ) -> Result<(), core::dataflow::DataflowError> {
         let resource = dataflow.find_resources::<GeneratorResource>()?;
         let mut resource = resource.borrow_mut()?;
 
         let chunk_size = Vec2::splat(Self::CHUNK_SIZE as f32);
-        let rect = IRect2::new(
+        let rect = core::IRect2::new(
             rect.min.div_euclid(chunk_size).as_ivec2(),
             rect.max.div_euclid(chunk_size).as_ivec2(),
         );
@@ -117,7 +117,7 @@ impl GeneratorSystem {
                         continue;
                     }
 
-                    let rect = IRect2::new(
+                    let rect = core::IRect2::new(
                         chunk_coord * Self::CHUNK_SIZE as i32,
                         chunk_coord * Self::CHUNK_SIZE as i32 + Self::CHUNK_SIZE as i32,
                     );

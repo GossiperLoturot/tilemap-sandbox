@@ -81,6 +81,8 @@ pub struct EntityField {
 
 impl EntityField {
     const PAGE_CAPACITY: usize = 512;
+    const ATLAS_WIDTH: u32 = 1024;
+    const ATLAS_PADDING: u32 = 1;
     const COORD_BUFFER_WIDTH: usize = 1024;
     const BUFFER_LEN: usize = 1024;
 
@@ -143,8 +145,8 @@ impl EntityField {
             });
         }
         let atlas_output = image_atlas::image::create_atlas(&image_atlas::image::AtlasDescriptor {
-            size: super::ATLAS_WIDTH,
-            mip: image_atlas::image::AtlasMipOption::NoMip(image_atlas::image::AtlasPadding::Padding(super::ATLAS_PADDING)),
+            size: Self::ATLAS_WIDTH,
+            mip: image_atlas::image::AtlasMipOption::NoMip(image_atlas::image::AtlasPadding::Padding(Self::ATLAS_PADDING)),
             entries: &atlas_inputs,
             algorithm: image_atlas::image::AtlasAlgorithm::Offline,
         })
@@ -155,8 +157,8 @@ impl EntityField {
             let image = &texture.mip_maps[0];
 
             let image = godot::classes::Image::create_from_data(
-                super::ATLAS_WIDTH as i32,
-                super::ATLAS_WIDTH as i32,
+                Self::ATLAS_WIDTH as i32,
+                Self::ATLAS_WIDTH as i32,
                 false,
                 godot::classes::image::Format::RGBA8,
                 &godot::builtin::PackedByteArray::from(image.to_vec()),

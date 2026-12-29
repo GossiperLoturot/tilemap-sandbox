@@ -1,5 +1,7 @@
 use glam::*;
-use native_core::*;
+use native_core as core;
+
+use crate::addon::movement;
 
 // resource
 
@@ -9,7 +11,7 @@ pub enum PlayerState {
 }
 
 pub struct PlayerResource {
-    current: Option<dataflow::EntityId>,
+    current: Option<core::dataflow::EntityId>,
     input: Option<Vec2>,
     state: PlayerState,
     settings: PlayerSettings,
@@ -17,14 +19,13 @@ pub struct PlayerResource {
 }
 
 #[derive(Clone, Copy, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct PlayerSettings {
+pub struct PlayerSettings {
     pub spawn: [f32; 2],
     pub speed: f32,
 }
 
 impl PlayerResource {
-    pub(super) fn new(settings: PlayerSettings) -> Self {
+    pub fn new(settings: PlayerSettings) -> Self {
         Self {
             current: Default::default(),
             input: Default::default(),
@@ -35,18 +36,18 @@ impl PlayerResource {
     }
 }
 
-impl dataflow::Resource for PlayerResource {}
+impl core::dataflow::Resource for PlayerResource {}
 
 // event handler
 
 pub struct PlayerEventHandler;
 
-impl dataflow::EventHandler<dataflow::EntityId> for PlayerEventHandler {
-    fn on_insert(&self, dataflow: &mut dataflow::Dataflow, id: dataflow::EntityId) {
+impl core::dataflow::EventHandler<core::dataflow::EntityId> for PlayerEventHandler {
+    fn on_insert(&self, dataflow: &mut core::dataflow::Dataflow, id: core::dataflow::EntityId) {
         let resource = dataflow.find_resources::<PlayerResource>().unwrap();
         let mut resource = resource
             .borrow_mut()
-            .map_err(dataflow::DataflowError::from)
+            .map_err(core::dataflow::DataflowError::from)
             .unwrap();
 
         if resource.current.is_some() {
@@ -55,11 +56,11 @@ impl dataflow::EventHandler<dataflow::EntityId> for PlayerEventHandler {
         resource.current = Some(id);
     }
 
-    fn on_remove(&self, dataflow: &mut dataflow::Dataflow, _id: dataflow::EntityId) {
+    fn on_remove(&self, dataflow: &mut core::dataflow::Dataflow, _id: core::dataflow::EntityId) {
         let resource = dataflow.find_resources::<PlayerResource>().unwrap();
         let mut resource = resource
             .borrow_mut()
-            .map_err(dataflow::DataflowError::from)
+            .map_err(core::dataflow::DataflowError::from)
             .unwrap();
 
         if resource.current.is_none() {
@@ -74,7 +75,7 @@ impl dataflow::EventHandler<dataflow::EntityId> for PlayerEventHandler {
 pub struct PlayerSystem;
 
 impl PlayerSystem {
-    pub fn current(flow: &dataflow::Dataflow) -> Option<dataflow::EntityId> {
+    pub fn current(flow: &core::dataflow::Dataflow) -> Option<core::dataflow::EntityId> {
         flow.find_resources::<PlayerResource>()
             .ok()?
             .borrow()
@@ -82,15 +83,15 @@ impl PlayerSystem {
             .current
     }
 
-    pub fn location(flow: &dataflow::Dataflow) -> Option<Vec2> {
+    pub fn location(flow: &core::dataflow::Dataflow) -> Option<Vec2> {
         Some(flow.get_entity(Self::current(flow)?).ok()?.coord)
     }
 
-    pub fn process(dataflow: &mut dataflow::Dataflow, delta_secs: f32) -> Result<(), PlayerError> {
+    pub fn process(dataflow: &mut core::dataflow::Dataflow, delta_secs: f32) -> Result<(), PlayerError> {
         let resource = dataflow.find_resources::<PlayerResource>()?;
         let mut resource = resource
             .borrow_mut()
-            .map_err(dataflow::DataflowError::from)?;
+            .map_err(core::dataflow::DataflowError::from)?;
 
         let entity_id = resource.current.ok_or(PlayerError::NotFound)?;
         let mut entity = dataflow.get_entity(entity_id).unwrap().clone();
@@ -100,7 +101,7 @@ impl PlayerSystem {
 
             if is_move {
                 let destination = entity.coord + resource.settings.speed * input * delta_secs;
-                let new_coord = super::movement::limit_movement(dataflow, &entity, destination);
+                let new_coord = movement::limit_movement(dataflow, &entity, destination);
 
                 entity.coord = new_coord;
 
@@ -142,11 +143,11 @@ impl PlayerSystem {
         Ok(())
     }
 
-    pub fn queue_input(dataflow: &mut dataflow::Dataflow, input: Vec2) -> Result<(), PlayerError> {
+    pub fn queue_input(dataflow: &mut core::dataflow::Dataflow, input: Vec2) -> Result<(), PlayerError> {
         let resource = dataflow.find_resources::<PlayerResource>()?;
         let mut resource = resource
             .borrow_mut()
-            .map_err(dataflow::DataflowError::from)?;
+            .map_err(core::dataflow::DataflowError::from)?;
 
         if resource.input.is_some() {
             return Err(PlayerError::AlreadyExist);
@@ -163,10 +164,10 @@ pub struct PlayerSpawnResource {
     coord: Vec2,
 }
 
-impl dataflow::Resource for PlayerSpawnResource {}
+impl core::dataflow::Resource for PlayerSpawnResource {}
 
 impl PlayerSpawnResource {
-    pub(super) fn new(archetype_id: u16, coord: Vec2) -> Self {
+    pub fn new(archetype_id: u16, coord: Vec2) -> Self {
         Self {
             archetype_id,
             coord,
@@ -177,10 +178,10 @@ impl PlayerSpawnResource {
 pub struct PlayerSpawnSystem;
 
 impl PlayerSpawnSystem {
-    pub fn spawn(dataflow: &mut dataflow::Dataflow) -> Result<(), PlayerError> {
+    pub fn spawn(dataflow: &mut core::dataflow::Dataflow) -> Result<(), PlayerError> {
         let resource = dataflow.find_resources::<PlayerSpawnResource>()?;
-        let resource = resource.borrow().map_err(dataflow::DataflowError::from)?;
-        dataflow.insert_entity(dataflow::Entity {
+        let resource = resource.borrow().map_err(core::dataflow::DataflowError::from)?;
+        dataflow.insert_entity(core::dataflow::Entity {
             archetype_id: resource.archetype_id,
             coord: resource.coord,
             ..Default::default()
@@ -194,7 +195,7 @@ impl PlayerSpawnSystem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlayerError {
-    DataflowError(dataflow::DataflowError),
+    DataflowError(core::dataflow::DataflowError),
     AlreadyExist,
     NotFound,
 }
@@ -218,61 +219,59 @@ impl std::error::Error for PlayerError {
     }
 }
 
-impl From<dataflow::DataflowError> for PlayerError {
-    fn from(e: dataflow::DataflowError) -> Self {
+impl From<core::dataflow::DataflowError> for PlayerError {
+    fn from(e: core::dataflow::DataflowError) -> Self {
         Self::DataflowError(e)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        PlayerEventHandler, PlayerResource, PlayerSettings, PlayerSpawnResource, PlayerSpawnSystem,
-        PlayerSystem,
-    };
-    use native_core::{Rect2, Vec2, dataflow::*};
+    use glam::*;
+    use native_core as core;
+
+    use crate::addon::{inventory, player};
 
     #[test]
     fn player_inventory_on_respawn() {
-        let mut flow = Dataflow::new(DataflowInfo {
-            tile_field: TileFieldInfo { tiles: vec![] },
-            block_field: BlockFieldInfo { blocks: vec![] },
-            entity_field: EntityFieldInfo {
-                entities: vec![EntityInfo {
+        let mut flow = core::dataflow::Dataflow::new(core::dataflow::DataflowInfo {
+            tile_field: core::dataflow::TileFieldInfo { tiles: vec![] },
+            block_field: core::dataflow::BlockFieldInfo { blocks: vec![] },
+            entity_field: core::dataflow::EntityFieldInfo {
+                entities: vec![core::dataflow::EntityInfo {
                     display_name: String::new(),
                     description: String::new(),
-                    hint_rect: Rect2::new(Vec2::ZERO, Vec2::ONE),
+                    hint_rect: core::Rect2::new(Vec2::ZERO, Vec2::ONE),
                     collision_rect: None,
                     y_sorting: false,
                 }],
             },
-            item_storage: ItemStorageInfo {
-                items: vec![ItemInfo {
-                    kind: ItemKind::Solid,
+            item_storage: core::dataflow::ItemStorageInfo {
+                items: vec![core::dataflow::ItemInfo {
+                    kind: core::dataflow::ItemKind::Solid,
                     display_name: String::new(),
                     description: String::new(),
                 }],
-                inventories: vec![InventoryInfo {
-                    kind: ItemKind::Solid,
+                inventories: vec![core::dataflow::InventoryInfo {
+                    kind: core::dataflow::ItemKind::Solid,
                     max_variety: 65536,
                     max_stack: 64,
                 }],
             },
-            event_handlers: EventHandlers {
+            event_handlers: core::dataflow::EventHandlers {
                 tiles: vec![],
                 blocks: vec![],
-                entities: vec![std::rc::Rc::new(PlayerEventHandler)],
+                entities: vec![std::rc::Rc::new(player::PlayerEventHandler)],
             },
         });
-        flow.insert_resources(PlayerResource::new(PlayerSettings {
+        flow.insert_resources(player::PlayerResource::new(player::PlayerSettings {
             spawn: [0.0; 2],
             speed: 2.0,
         }))
         .unwrap();
-        flow.insert_resources(PlayerSpawnResource::new(0, Vec2::ZERO))
+        flow.insert_resources(player::PlayerSpawnResource::new(0, Vec2::ZERO))
             .unwrap();
-        use crate::addon::inventory;
-        flow.insert_resources(inventory::StartingItems(vec![ItemStack {
+        flow.insert_resources(inventory::StartingItems(vec![core::dataflow::ItemStack {
             archetype_id: 0,
             amount: 3,
         }]))
@@ -282,17 +281,17 @@ mod tests {
         assert_eq!(flow.get_item_amount(id, 0).unwrap(), 3);
         flow.insert_item(
             id,
-            ItemStack {
+            core::dataflow::ItemStack {
                 archetype_id: 0,
                 amount: 1,
             },
         )
         .unwrap();
         for _ in 0..2 {
-            PlayerSpawnSystem::spawn(&mut flow).unwrap();
-            let player = PlayerSystem::current(&flow).unwrap();
-            assert!(flow.get_entity_inventory(player, 0).is_none());
-            flow.remove_entity(player).unwrap();
+            player::PlayerSpawnSystem::spawn(&mut flow).unwrap();
+            let p = player::PlayerSystem::current(&flow).unwrap();
+            assert!(flow.get_entity_inventory(p, 0).is_none());
+            flow.remove_entity(p).unwrap();
             assert_eq!(inventory::global(&flow), Some(id));
             assert_eq!(flow.get_item_amount(id, 0).unwrap(), 4);
         }

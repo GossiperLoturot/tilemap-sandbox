@@ -1,16 +1,12 @@
-use crate::{
-    addon::{self, PlayerSystem, crafting, equipment, inventory, logistics},
-    types::*,
-};
-use core::dataflow::Dataflow;
-use glam::{IVec2, Vec2};
+use glam::*;
 use godot::prelude::*;
 use native_core as core;
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    rc::{Rc, Weak},
+
+use crate::addon::{
+    CommandError, animal, automation, content, crafting, equipment, generator, industry,
+    inventory, item_entity, logistics, particle, player, selection,
 };
+use crate::types;
 
 // Keep the owner alive while a wrapper borrows the current session.
 macro_rules! session {
@@ -25,13 +21,13 @@ macro_rules! session {
     };
 }
 
-type Shared = RefCell<Option<Game>>;
+type Shared = std::cell::RefCell<Option<Game>>;
 
 struct Game {
     context: core::Context,
-    items: BTreeMap<i64, Gd<ItemInfo>>,
-    blocks: BTreeMap<i64, Gd<BlockInfo>>,
-    recipes: BTreeMap<i64, Gd<RecipeInfo>>,
+    items: std::collections::BTreeMap<i64, Gd<types::ItemInfo>>,
+    blocks: std::collections::BTreeMap<i64, Gd<types::BlockInfo>>,
+    recipes: std::collections::BTreeMap<i64, Gd<types::RecipeInfo>>,
     version: i64,
 }
 
@@ -42,14 +38,14 @@ fn val<T: FromGodot + Default>(d: &VarDictionary, k: &str) -> T {
 impl Game {
     fn new(context: core::Context) -> Self {
         let f = &context.dataflow;
-        let items = addon::inventory::catalog(f)
+        let items = inventory::catalog(f)
             .iter_shared()
             .map(|(i, d)| {
                 let i = i.to::<i64>();
                 let d = d.to();
                 (
                     i,
-                    ItemInfo::make(
+                    types::ItemInfo::make(
                         i,
                         val(&d, "title"),
                         val(&d, "image"),
@@ -65,7 +61,7 @@ impl Game {
                 let d = d.to();
                 (
                     i,
-                    BlockInfo::make(
+                    types::BlockInfo::make(
                         i,
                         val(&d, "item_id"),
                         val(&d, "title"),
@@ -94,43 +90,46 @@ impl Game {
         }
     }
 }
+
 fn cellv(p: Vector2i) -> IVec2 {
     IVec2::new(p.x, p.y)
 }
+
 fn vec(p: Vector2) -> Vec2 {
     Vec2::new(p.x, p.y)
 }
-fn selection(f: &Dataflow, m: i64, p: Vector2) -> Option<Gd<SelectionInfo>> {
-    let d = addon::SelectionSystem::inspect(f, m.try_into().ok()?, vec(p));
+
+fn selection(f: &core::dataflow::Dataflow, m: i64, p: Vector2) -> Option<Gd<types::SelectionInfo>> {
+    let d = selection::SelectionSystem::inspect(f, m.try_into().ok()?, vec(p));
     if d.is_empty() {
         return None;
     }
     let min = val::<Vector2>(&d, "min");
-    Some(SelectionInfo::make(
+    Some(types::SelectionInfo::make(
         val(&d, "title"),
         Rect2::new(min, val::<Vector2>(&d, "max") - min),
         val(&d, "harvest"),
     ))
 }
 
-fn equipment(f: &Dataflow, p: Vector2i) -> Option<Gd<EquipmentInfo>> {
+fn equipment(f: &core::dataflow::Dataflow, p: Vector2i) -> Option<Gd<types::EquipmentInfo>> {
     let d = equipment::inspect(f, cellv(p));
     if d.is_empty() {
         return None;
     }
     let mut slots = VarDictionary::new();
     for (k, v) in val::<VarDictionary>(&d, "slots").iter_shared() {
-        let items: Array<Gd<ItemStack>> = v
+        let items: Array<Gd<types::ItemStack>> = v
             .to::<VarArray>()
             .iter_shared()
             .map(|x| {
                 let x = x.to();
-                ItemStack::make(val(&x, "kind"), val(&x, "amount"))
+                types::ItemStack::make(val(&x, "kind"), val(&x, "amount"))
             })
             .collect();
         slots.set(&k, &items);
     }
-    Some(EquipmentInfo::make(
+    Some(types::EquipmentInfo::make(
         val(&d, "kind"),
         p,
         val(&d, "enabled"),
@@ -142,54 +141,52 @@ fn equipment(f: &Dataflow, p: Vector2i) -> Option<Gd<EquipmentInfo>> {
 }
 
 fn craft_error(error: crafting::Failure) -> (i64, &'static str) {
-    use crafting::Failure::*;
     match error {
-        Invalid => (ErrorCode::INVALID_ARGUMENT, "Invalid recipe"),
-        Machine => (
-            ErrorCode::MACHINE_UNAVAILABLE,
+        crafting::Failure::Invalid => (types::ErrorCode::INVALID_ARGUMENT, "Invalid recipe"),
+        crafting::Failure::Machine => (
+            types::ErrorCode::MACHINE_UNAVAILABLE,
             "No required machine is available",
         ),
-        Missing => (ErrorCode::INSUFFICIENT_ITEMS, "Insufficient materials"),
-        Score => (
-            ErrorCode::CRAFT_SCORE_EXCEEDED,
+        crafting::Failure::Missing => (types::ErrorCode::INSUFFICIENT_ITEMS, "Insufficient materials"),
+        crafting::Failure::Score => (
+            types::ErrorCode::CRAFT_SCORE_EXCEEDED,
             "Crafting score limit exceeded",
         ),
-        Auto => (ErrorCode::AUTO_SUPPLIED, "Supplied automatically"),
-        Cycle => (ErrorCode::CYCLIC_RECIPE, "Recipe cycle or too many steps"),
-        Full => (ErrorCode::INVENTORY_FULL, "Shared inventory is full"),
-        Overflow => (
-            ErrorCode::INVALID_ARGUMENT,
+        crafting::Failure::Auto => (types::ErrorCode::AUTO_SUPPLIED, "Supplied automatically"),
+        crafting::Failure::Cycle => (types::ErrorCode::CYCLIC_RECIPE, "Recipe cycle or too many steps"),
+        crafting::Failure::Full => (types::ErrorCode::INVENTORY_FULL, "Shared inventory is full"),
+        crafting::Failure::Overflow => (
+            types::ErrorCode::INVALID_ARGUMENT,
             "Output quantity limit exceeded",
         ),
     }
 }
 
-fn fail(code: i64, msg: &str) -> Gd<ActionResult> {
-    ActionResult::make(false, code, msg.into())
+fn fail(code: i64, msg: &str) -> Gd<types::ActionResult> {
+    types::ActionResult::make(false, code, msg.into())
 }
 
-fn invalid() -> Gd<ActionResult> {
-    fail(ErrorCode::INVALID_ARGUMENT, "Invalid arguments")
+fn invalid() -> Gd<types::ActionResult> {
+    fail(types::ErrorCode::INVALID_ARGUMENT, "Invalid arguments")
 }
 
-fn closed() -> Gd<ActionResult> {
-    fail(ErrorCode::NOT_INITIALIZED, "Not initialized")
+fn closed() -> Gd<types::ActionResult> {
+    fail(types::ErrorCode::NOT_INITIALIZED, "Not initialized")
 }
 
-fn ok() -> Gd<ActionResult> {
-    ActionResult::make(true, 0, GString::new())
+fn ok() -> Gd<types::ActionResult> {
+    types::ActionResult::make(true, 0, GString::new())
 }
 
-fn reason(e: addon::CommandError, default: i64) -> (i64, &'static str) {
-    use addon::CommandError::*;
+fn reason(e: CommandError, default: i64) -> (i64, &'static str) {
     match e {
-        MissingItems(m) => (ErrorCode::INSUFFICIENT_ITEMS, m),
-        NotFound(m) => (ErrorCode::NOT_FOUND, m),
-        Rejected(m) => (default, m),
+        CommandError::MissingItems(m) => (types::ErrorCode::INSUFFICIENT_ITEMS, m),
+        CommandError::NotFound(m) => (types::ErrorCode::NOT_FOUND, m),
+        CommandError::Rejected(m) => (default, m),
     }
 }
 
-fn action(r: Result<(), addon::CommandError>, code: i64) -> Gd<ActionResult> {
+fn action(r: Result<(), CommandError>, code: i64) -> Gd<types::ActionResult> {
     match r {
         Ok(()) => ok(),
         Err(e) => {
@@ -199,19 +196,18 @@ fn action(r: Result<(), addon::CommandError>, code: i64) -> Gd<ActionResult> {
     }
 }
 
-fn transfer_error(e: addon::inventory::TransferError) -> Gd<TransferResult> {
-    use addon::inventory::TransferError::*;
+fn transfer_error(e: inventory::TransferError) -> Gd<types::TransferResult> {
     let error = match e {
-        Empty => fail(ErrorCode::INSUFFICIENT_ITEMS, "Not enough items"),
-        Full => fail(ErrorCode::INVENTORY_FULL, "Destination inventory is full"),
-        Rejected(message) => fail(ErrorCode::INVALID_OPERATION, message),
+        inventory::TransferError::Empty => fail(types::ErrorCode::INSUFFICIENT_ITEMS, "Not enough items"),
+        inventory::TransferError::Full => fail(types::ErrorCode::INVENTORY_FULL, "Destination inventory is full"),
+        inventory::TransferError::Rejected(message) => fail(types::ErrorCode::INVALID_OPERATION, message),
     };
     transfer(error, 0)
 }
 
-fn transfer(e: Gd<ActionResult>, n: u32) -> Gd<TransferResult> {
+fn transfer(e: Gd<types::ActionResult>, n: u32) -> Gd<types::TransferResult> {
     let e = e.bind();
-    TransferResult::make(e.success, e.error_code, e.message.clone(), n.into())
+    types::TransferResult::make(e.success, e.error_code, e.message.clone(), n.into())
 }
 
 fn route(path: Array<Vector2i>) -> Vec<IVec2> {
@@ -221,7 +217,7 @@ fn route(path: Array<Vector2i>) -> Vec<IVec2> {
 #[derive(GodotClass)]
 #[class(tool, base=Object)]
 pub struct Context {
-    state: Rc<Shared>,
+    state: std::rc::Rc<Shared>,
     base: Base<Object>,
     #[var(no_set)]
     world: Gd<WorldAPI>,
@@ -246,44 +242,44 @@ pub struct Context {
 #[godot_api]
 impl IObject for Context {
     fn init(base: Base<Object>) -> Self {
-        let state = Rc::new(RefCell::new(None));
+        let state = std::rc::Rc::new(std::cell::RefCell::new(None));
         Self {
             base,
             world: Gd::from_init_fn(|base| WorldAPI {
                 base,
-                state: Rc::downgrade(&state),
+                state: std::rc::Rc::downgrade(&state),
             }),
             player: Gd::from_init_fn(|base| PlayerAPI {
                 base,
-                state: Rc::downgrade(&state),
+                state: std::rc::Rc::downgrade(&state),
             }),
             catalog: Gd::from_init_fn(|base| CatalogAPI {
                 base,
-                state: Rc::downgrade(&state),
+                state: std::rc::Rc::downgrade(&state),
             }),
             inventory: Gd::from_init_fn(|base| InventoryAPI {
                 base,
-                state: Rc::downgrade(&state),
+                state: std::rc::Rc::downgrade(&state),
             }),
             selection: Gd::from_init_fn(|base| SelectionAPI {
                 base,
-                state: Rc::downgrade(&state),
+                state: std::rc::Rc::downgrade(&state),
             }),
             equipment: Gd::from_init_fn(|base| EquipmentAPI {
                 base,
-                state: Rc::downgrade(&state),
+                state: std::rc::Rc::downgrade(&state),
             }),
             logistics: Gd::from_init_fn(|base| LogisticsAPI {
                 base,
-                state: Rc::downgrade(&state),
+                state: std::rc::Rc::downgrade(&state),
             }),
             crafting: Gd::from_init_fn(|base| CraftingAPI {
                 base,
-                state: Rc::downgrade(&state),
+                state: std::rc::Rc::downgrade(&state),
             }),
             renderer: Gd::from_init_fn(|base| RendererAPI {
                 base,
-                state: Rc::downgrade(&state),
+                state: std::rc::Rc::downgrade(&state),
             }),
             state,
         }
@@ -323,14 +319,14 @@ impl Context {
     }
 
     #[func]
-    fn open(&self, viewport: Gd<godot::classes::Viewport>) -> Gd<ActionResult> {
+    fn open(&self, viewport: Gd<godot::classes::Viewport>) -> Gd<types::ActionResult> {
         self.close();
 
-        let builder = match addon::content::load_builder() {
+        let builder = match content::load_builder() {
             Ok(builder) => builder,
             Err(error) => {
                 godot_error!("{error}");
-                return fail(ErrorCode::CONTENT_ERROR, &error);
+                return fail(types::ErrorCode::CONTENT_ERROR, &error);
             }
         };
 
@@ -344,8 +340,8 @@ impl Context {
         };
 
         let mut context = builder.build(desc);
-        if let Err(e) = addon::inventory::initialize(&mut context.dataflow) {
-            return fail(ErrorCode::CONTENT_ERROR, &format!("{e:?}"));
+        if let Err(e) = inventory::initialize(&mut context.dataflow) {
+            return fail(types::ErrorCode::CONTENT_ERROR, &format!("{e:?}"));
         }
         self.state.replace(Some(Game::new(context)));
         notify(&self.to_gd(), "opened", &[]);
@@ -365,27 +361,27 @@ impl Context {
         let before = context.dataflow.get_tick();
         context.dataflow.process(delta_secs);
         let ticks = context.dataflow.get_tick().wrapping_sub(before);
-        if let Err(e) = addon::AutomationSystem::process(&mut context.dataflow, ticks) {
+        if let Err(e) = automation::AutomationSystem::process(&mut context.dataflow, ticks) {
             godot_error!("{e:?}");
             return;
         }
 
         // player system
-        if PlayerSystem::current(&context.dataflow).is_some()
-            && let Err(e) = addon::PlayerSystem::process(&mut context.dataflow, delta_secs)
+        if player::PlayerSystem::current(&context.dataflow).is_some()
+            && let Err(e) = player::PlayerSystem::process(&mut context.dataflow, delta_secs)
         {
             godot_error!("{e:?}");
             return;
         }
-        addon::ParticleSystem::process(&mut context.dataflow, delta_secs);
-        addon::ItemEntitySystem::process(&mut context.dataflow, delta_secs);
+        particle::ParticleSystem::process(&mut context.dataflow, delta_secs);
+        item_entity::ItemEntitySystem::process(&mut context.dataflow, delta_secs);
         // animal system
-        if let Err(e) = addon::AnimalSystem::process(&mut context.dataflow, delta_secs) {
+        if let Err(e) = animal::AnimalSystem::process(&mut context.dataflow, delta_secs) {
             godot_error!("{e:?}");
             return;
         }
 
-        let collected = addon::inventory::drain_events(&context.dataflow);
+        let collected = inventory::drain_events(&context.dataflow);
         let v = inventory::version(&context.dataflow);
         let old = std::mem::replace(&mut g.version, v);
         drop(state);
@@ -406,7 +402,7 @@ impl Context {
 #[class(no_init)]
 pub struct WorldAPI {
     base: Base<RefCounted>,
-    state: Weak<Shared>,
+    state: std::rc::Weak<Shared>,
 }
 
 #[godot_api]
@@ -420,7 +416,7 @@ impl WorldAPI {
         let position = Vec2::new(rect.position.x, rect.position.y);
         let size = Vec2::new(rect.size.x, rect.size.y);
         let rect = core::Rect2::new(position, position + size);
-        if let Err(e) = addon::GeneratorSystem::generate(&mut context.dataflow, rect) {
+        if let Err(e) = generator::GeneratorSystem::generate(&mut context.dataflow, rect) {
             godot_error!("{e:?}")
         }
     }
@@ -445,21 +441,21 @@ impl WorldAPI {
 #[class(no_init)]
 pub struct PlayerAPI {
     base: Base<RefCounted>,
-    state: Weak<Shared>,
+    state: std::rc::Weak<Shared>,
 }
 
 #[godot_api]
 impl PlayerAPI {
     #[func]
-    fn spawn(&self) -> Gd<ActionResult> {
+    fn spawn(&self) -> Gd<types::ActionResult> {
         session!(self, game, closed());
         let f = &mut game.context.dataflow;
-        if PlayerSystem::location(f).is_some() {
-            return fail(ErrorCode::ALREADY_EXISTS, "Player already spawned");
+        if player::PlayerSystem::location(f).is_some() {
+            return fail(types::ErrorCode::ALREADY_EXISTS, "Player already spawned");
         }
-        match addon::PlayerSpawnSystem::spawn(f) {
+        match player::PlayerSpawnSystem::spawn(f) {
             Ok(_) => ok(),
-            Err(e) => fail(ErrorCode::INTERNAL_ERROR, &format!("{e:?}")),
+            Err(e) => fail(types::ErrorCode::INTERNAL_ERROR, &format!("{e:?}")),
         }
     }
 
@@ -467,14 +463,14 @@ impl PlayerAPI {
     fn exists(&self) -> bool {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
-        PlayerSystem::location(f).is_some()
+        player::PlayerSystem::location(f).is_some()
     }
 
     #[func]
     fn get_position(&self) -> Vector2 {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
-        PlayerSystem::location(f).map_or(Vector2::ZERO, |p| Vector2::new(p.x, p.y))
+        player::PlayerSystem::location(f).map_or(Vector2::ZERO, |p| Vector2::new(p.x, p.y))
     }
 
     #[func]
@@ -487,7 +483,7 @@ impl PlayerAPI {
         let input = direction;
 
         let input = Vec2::new(input.x, input.y);
-        if let Err(e) = addon::PlayerSystem::queue_input(&mut context.dataflow, input) {
+        if let Err(e) = player::PlayerSystem::queue_input(&mut context.dataflow, input) {
             godot_error!("{e:?}")
         }
     }
@@ -497,43 +493,43 @@ impl PlayerAPI {
 #[class(no_init)]
 pub struct CatalogAPI {
     base: Base<RefCounted>,
-    state: Weak<Shared>,
+    state: std::rc::Weak<Shared>,
 }
 
 #[godot_api]
 impl CatalogAPI {
     #[func]
-    fn get_item(&self, item_id: i64) -> Option<Gd<ItemInfo>> {
+    fn get_item(&self, item_id: i64) -> Option<Gd<types::ItemInfo>> {
         session!(self, game, Default::default());
         game.items.get(&item_id).cloned()
     }
 
     #[func]
-    fn get_items(&self) -> Array<Gd<ItemInfo>> {
+    fn get_items(&self) -> Array<Gd<types::ItemInfo>> {
         session!(self, game, Default::default());
         game.items.values().cloned().collect()
     }
 
     #[func]
-    fn get_block(&self, block_type_id: i64) -> Option<Gd<BlockInfo>> {
+    fn get_block(&self, block_type_id: i64) -> Option<Gd<types::BlockInfo>> {
         session!(self, game, Default::default());
         game.blocks.get(&block_type_id).cloned()
     }
 
     #[func]
-    fn get_blocks(&self) -> Array<Gd<BlockInfo>> {
+    fn get_blocks(&self) -> Array<Gd<types::BlockInfo>> {
         session!(self, game, Default::default());
         game.blocks.values().cloned().collect()
     }
 
     #[func]
-    fn get_recipe(&self, recipe_id: i64) -> Option<Gd<RecipeInfo>> {
+    fn get_recipe(&self, recipe_id: i64) -> Option<Gd<types::RecipeInfo>> {
         session!(self, game, Default::default());
         game.recipes.get(&recipe_id).cloned()
     }
 
     #[func]
-    fn get_recipes(&self) -> Array<Gd<RecipeInfo>> {
+    fn get_recipes(&self) -> Array<Gd<types::RecipeInfo>> {
         session!(self, game, Default::default());
         game.recipes.values().cloned().collect()
     }
@@ -543,7 +539,7 @@ impl CatalogAPI {
 #[class(no_init)]
 pub struct InventoryAPI {
     base: Base<RefCounted>,
-    state: Weak<Shared>,
+    state: std::rc::Weak<Shared>,
 }
 
 #[godot_api]
@@ -555,12 +551,12 @@ impl InventoryAPI {
         item_id: i64,
         amount: i64,
         direction: inventory::Direction,
-    ) -> Gd<TransferResult> {
+    ) -> Gd<types::TransferResult> {
         session!(self, game, transfer(closed(), 0));
         let f = &mut game.context.dataflow;
         if !game.items.contains_key(&item_id)
             || !(1..=u32::MAX as i64).contains(&amount)
-            || !(0..InventorySlot::COUNT).contains(&slot_id)
+            || !(0..types::InventorySlot::COUNT).contains(&slot_id)
         {
             return transfer(invalid(), 0);
         }
@@ -589,10 +585,10 @@ impl InventoryAPI {
     fn item_collected(item_id: i64, amount: i64);
 
     #[func]
-    fn get_global_items(&self) -> Array<Gd<ItemStack>> {
+    fn get_global_items(&self) -> Array<Gd<types::ItemStack>> {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
-        stacks(inventory::global_items(f))
+        types::stacks(inventory::global_items(f))
     }
 
     #[func]
@@ -618,7 +614,7 @@ impl InventoryAPI {
         slot_id: i64,
         item_id: i64,
         amount: i64,
-    ) -> Gd<TransferResult> {
+    ) -> Gd<types::TransferResult> {
         self.transfer_equipment(
             cell,
             slot_id,
@@ -635,7 +631,7 @@ impl InventoryAPI {
         slot_id: i64,
         item_id: i64,
         amount: i64,
-    ) -> Gd<TransferResult> {
+    ) -> Gd<types::TransferResult> {
         self.transfer_equipment(
             cell,
             slot_id,
@@ -650,13 +646,13 @@ impl InventoryAPI {
 #[class(no_init)]
 pub struct SelectionAPI {
     base: Base<RefCounted>,
-    state: Weak<Shared>,
+    state: std::rc::Weak<Shared>,
 }
 
 #[godot_api]
 impl SelectionAPI {
     #[func]
-    fn inspect(&self, mode: i64, world_position: Vector2) -> Option<Gd<SelectionInfo>> {
+    fn inspect(&self, mode: i64, world_position: Vector2) -> Option<Gd<types::SelectionInfo>> {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
         selection(f, mode, world_position)
@@ -670,15 +666,15 @@ impl SelectionAPI {
     }
 
     #[func]
-    fn harvest(&self, mode: i64, world_position: Vector2) -> Gd<ActionResult> {
+    fn harvest(&self, mode: i64, world_position: Vector2) -> Gd<types::ActionResult> {
         session!(self, game, closed());
         let f = &mut game.context.dataflow;
-        if !(SelectionMode::TILE..SelectionMode::COUNT).contains(&mode) {
+        if !(types::SelectionMode::TILE..types::SelectionMode::COUNT).contains(&mode) {
             return invalid();
         }
         action(
-            addon::SelectionSystem::harvest(f, mode as i32, vec(world_position)),
-            ErrorCode::INVALID_OPERATION,
+            selection::SelectionSystem::harvest(f, mode as i32, vec(world_position)),
+            types::ErrorCode::INVALID_OPERATION,
         )
     }
 }
@@ -687,19 +683,19 @@ impl SelectionAPI {
 #[class(no_init)]
 pub struct EquipmentAPI {
     base: Base<RefCounted>,
-    state: Weak<Shared>,
+    state: std::rc::Weak<Shared>,
 }
 
 #[godot_api]
 impl EquipmentAPI {
     #[func]
-    fn get_all(&self) -> Array<Gd<EquipmentState>> {
+    fn get_all(&self) -> Array<Gd<types::EquipmentState>> {
         session!(self, game, Default::default());
         let f = &game.context.dataflow;
         equipment::equipment_states(f)
             .into_iter()
             .map(|(p, kind, status)| {
-                EquipmentState::make(Vector2i::new(p.x, p.y), kind.into(), status.into())
+                types::EquipmentState::make(Vector2i::new(p.x, p.y), kind.into(), status.into())
             })
             .collect()
     }
@@ -707,11 +703,11 @@ impl EquipmentAPI {
     fn exists_at(&self, cell: Vector2i) -> bool {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
-        equipment::find_equipment(f, cellv(cell)).is_ok()
+        industry::find_equipment(f, cellv(cell)).is_ok()
     }
 
     #[func]
-    fn get_info(&self, cell: Vector2i) -> Option<Gd<EquipmentInfo>> {
+    fn get_info(&self, cell: Vector2i) -> Option<Gd<types::EquipmentInfo>> {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
         equipment(f, cell)
@@ -726,7 +722,7 @@ impl EquipmentAPI {
     }
 
     #[func]
-    fn place(&self, block_type_id: i64, cell: Vector2i) -> Gd<ActionResult> {
+    fn place(&self, block_type_id: i64, cell: Vector2i) -> Gd<types::ActionResult> {
         session!(self, game, closed());
         let f = &mut game.context.dataflow;
         if !game.blocks.contains_key(&block_type_id) {
@@ -734,27 +730,27 @@ impl EquipmentAPI {
         }
         action(
             equipment::place(f, block_type_id as u16, cellv(cell)),
-            ErrorCode::PLACEMENT_BLOCKED,
+            types::ErrorCode::PLACEMENT_BLOCKED,
         )
     }
 
     #[func]
-    fn remove(&self, cell: Vector2i) -> Gd<ActionResult> {
+    fn remove(&self, cell: Vector2i) -> Gd<types::ActionResult> {
         session!(self, game, closed());
         let f = &mut game.context.dataflow;
         action(
             equipment::remove(f, cellv(cell)),
-            ErrorCode::INVALID_OPERATION,
+            types::ErrorCode::INVALID_OPERATION,
         )
     }
 
     #[func]
-    fn set_enabled(&self, cell: Vector2i, enabled: bool) -> Gd<ActionResult> {
+    fn set_enabled(&self, cell: Vector2i, enabled: bool) -> Gd<types::ActionResult> {
         session!(self, game, closed());
         let f = &mut game.context.dataflow;
         action(
             equipment::enable(f, cellv(cell), enabled),
-            ErrorCode::INVALID_OPERATION,
+            types::ErrorCode::INVALID_OPERATION,
         )
     }
 }
@@ -763,7 +759,7 @@ impl EquipmentAPI {
 #[class(no_init)]
 pub struct LogisticsAPI {
     base: Base<RefCounted>,
-    state: Weak<Shared>,
+    state: std::rc::Weak<Shared>,
 }
 
 #[godot_api]
@@ -776,43 +772,43 @@ impl LogisticsAPI {
     }
 
     #[func]
-    fn connect_line(&self, path: Array<Vector2i>) -> Gd<LineResult> {
+    fn connect_line(&self, path: Array<Vector2i>) -> Gd<types::LineResult> {
         session!(
             self,
             game,
-            LineResult::make(
+            types::LineResult::make(
                 false,
-                ErrorCode::NOT_INITIALIZED,
+                types::ErrorCode::NOT_INITIALIZED,
                 "Not initialized".into(),
                 -1
             )
         );
         let f = &mut game.context.dataflow;
         match logistics::link(f, route(path)) {
-            Ok(id) => LineResult::make(true, 0, GString::new(), id),
+            Ok(id) => types::LineResult::make(true, 0, GString::new(), id),
             Err(e) => {
-                let (code, message) = reason(e, ErrorCode::INVALID_CONNECTION);
-                LineResult::make(false, code, message.into(), -1)
+                let (code, message) = reason(e, types::ErrorCode::INVALID_CONNECTION);
+                types::LineResult::make(false, code, message.into(), -1)
             }
         }
     }
 
     #[func]
-    fn remove_line(&self, line_id: i64) -> Gd<ActionResult> {
+    fn remove_line(&self, line_id: i64) -> Gd<types::ActionResult> {
         session!(self, game, closed());
         let f = &mut game.context.dataflow;
-        action(logistics::unlink(f, line_id), ErrorCode::NOT_FOUND)
+        action(logistics::unlink(f, line_id), types::ErrorCode::NOT_FOUND)
     }
 
     #[func]
-    fn get_line(&self, line_id: i64) -> Option<Gd<LineInfo>> {
+    fn get_line(&self, line_id: i64) -> Option<Gd<types::LineInfo>> {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
         logistics::lines(f, Some(line_id)).get(0)
     }
 
     #[func]
-    fn get_lines(&self) -> Array<Gd<LineInfo>> {
+    fn get_lines(&self) -> Array<Gd<types::LineInfo>> {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
         logistics::lines(f, None)
@@ -823,7 +819,7 @@ impl LogisticsAPI {
 #[class(no_init)]
 pub struct CraftingAPI {
     base: Base<RefCounted>,
-    state: Weak<Shared>,
+    state: std::rc::Weak<Shared>,
 }
 
 #[godot_api]
@@ -837,7 +833,7 @@ impl CraftingAPI {
                 .is_none()
     }
     #[func]
-    fn craft(&self, recipe_id: i64) -> Gd<ActionResult> {
+    fn craft(&self, recipe_id: i64) -> Gd<types::ActionResult> {
         session!(self, game, closed());
         if !game.recipes.contains_key(&recipe_id) {
             return invalid();
@@ -851,21 +847,21 @@ impl CraftingAPI {
         }
     }
     #[func]
-    fn get_preview(&self, recipe_id: i64) -> Option<Gd<CraftPreview>> {
+    fn get_preview(&self, recipe_id: i64) -> Option<Gd<types::CraftPreview>> {
         session!(self, game, None);
         game.recipes.get(&recipe_id)?;
         let p = crafting::plan(&game.context.dataflow, recipe_id as usize);
-        let (code, msg) = p.error.map_or((ErrorCode::OK, ""), craft_error);
-        Some(CraftPreview::make(
+        let (code, msg) = p.error.map_or((types::ErrorCode::OK, ""), craft_error);
+        Some(types::CraftPreview::make(
             recipe_id,
             p.error.is_none(),
             code,
             msg.into(),
             p.score as i64,
             p.limit.into(),
-            stacks(&p.consumed),
+            types::stacks(&p.consumed),
             p.machines.into_iter().map(i32::from).collect(),
-            stacks(&p.produced),
+            types::stacks(&p.produced),
         ))
     }
 }
@@ -874,7 +870,7 @@ impl CraftingAPI {
 #[class(no_init)]
 pub struct RendererAPI {
     base: Base<RefCounted>,
-    state: Weak<Shared>,
+    state: std::rc::Weak<Shared>,
 }
 
 #[godot_api]
