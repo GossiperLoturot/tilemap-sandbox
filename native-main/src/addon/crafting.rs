@@ -1,9 +1,7 @@
 //! Synchronous manual crafting. All intermediate stock belongs to a single call.
-use godot::prelude::*;
 use native_core as core;
 
 use crate::addon::{equipment, inventory, logistics};
-use crate::types;
 
 #[derive(Clone)]
 pub struct Recipe {
@@ -37,11 +35,6 @@ impl CraftingResource {
             craft_limit,
             recipes,
         }
-    }
-
-    #[cfg(test)]
-    pub fn recipes_mut(&mut self) -> &mut Vec<Recipe> {
-        &mut self.recipes
     }
 }
 
@@ -211,22 +204,13 @@ pub fn craft(f: &mut core::dataflow::Dataflow, index: usize) -> Result<(), Failu
         .map_err(|_| Failure::Full)
 }
 
-pub fn recipes(f: &core::dataflow::Dataflow) -> Vec<Gd<types::RecipeInfo>> {
+pub fn recipes(f: &core::dataflow::Dataflow) -> Vec<(usize, Recipe)> {
     let c = f.find_resources::<CraftingResource>().unwrap();
     let r = c.borrow().unwrap();
     r.recipes
         .iter()
         .enumerate()
         .filter(|(_, p)| !p.take.is_empty())
-        .map(|(i, p)| {
-            types::RecipeInfo::make(
-                i as i64,
-                types::stacks(&p.take),
-                types::stacks(&p.give),
-                p.ticks as i64,
-                p.machine.map_or(-1, i64::from),
-                p.score as i64,
-            )
-        })
+        .map(|(i, p)| (i, p.clone()))
         .collect()
 }

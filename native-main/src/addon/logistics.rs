@@ -1,11 +1,16 @@
 use glam::*;
-use godot::prelude::*;
 use native_core as core;
 
 use crate::addon::{CommandError, equipment, inventory, item_entity};
-use crate::types;
 
 type Outcome = Result<(), CommandError>;
+
+pub struct LineInfo {
+    pub id: i64,
+    pub path: Vec<Vec2>,
+    pub progress: f32,
+    pub blocked: bool,
+}
 
 pub struct Edge {
     pub from: core::dataflow::BlockId,
@@ -57,11 +62,6 @@ impl LogisticsResource {
     pub fn remove_block(&mut self, id: core::dataflow::BlockId) {
         self.edges.retain(|e| e.from != id && e.to != id);
         self.last_sent.remove(&id);
-    }
-
-    #[cfg(test)]
-    pub fn is_empty(&self) -> bool {
-        self.edges.is_empty()
     }
 }
 
@@ -321,29 +321,29 @@ pub fn supplied(
     result
 }
 
-pub fn lines(f: &core::dataflow::Dataflow, id: Option<i64>) -> Array<Gd<types::LineInfo>> {
+pub fn lines(f: &core::dataflow::Dataflow, id: Option<i64>) -> Vec<LineInfo> {
     let c = f.find_resources::<LogisticsResource>().unwrap();
     let log = c.borrow().unwrap();
     log.edges
         .iter()
         .filter(|e| id.is_none_or(|i| i == e.id))
         .map(|e| {
-            let path: PackedVector2Array = e
+            let path = e
                 .path
                 .iter()
-                .map(|p| Vector2::new(p.x as f32 + 0.5, p.y as f32 + 0.5))
+                .map(|p| p.as_vec2() + Vec2::splat(0.5))
                 .collect();
 
-            types::LineInfo::make(
-                e.id,
+            LineInfo {
+                id: e.id,
                 path,
-                if e.cargo.is_some() {
+                progress: if e.cargo.is_some() {
                     1. - e.left as f32 / e.duration as f32
                 } else {
                     -1.
                 },
-                e.cargo.is_some() && e.left == 0,
-            )
+                blocked: e.cargo.is_some() && e.left == 0,
+            }
         })
         .collect()
 }

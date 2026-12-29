@@ -220,7 +220,7 @@ mod tests {
         let bounds = hint_rect + coord.as_vec2();
         let center = (bounds.min + bounds.max) * 0.5;
         assert_eq!(
-            selection::SelectionSystem::harvest(&mut f, 2, center),
+            selection::SelectionSystem::harvest(&mut f, selection::SelectionMode::Block, center),
             Ok(())
         );
         let particles = f.find_resources::<particle::ParticleResource>().unwrap();

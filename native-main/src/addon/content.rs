@@ -851,48 +851,6 @@ fn load_sprites(id: &str, sprites: Vec<SpriteDef>) -> Result<Vec<core::SpriteInf
 }
 
 #[cfg(test)]
-pub fn automation_test_content() -> (
-    Vec<String>,
-    Vec<String>,
-    equipment::EquipmentResource,
-    logistics::LogisticsResource,
-    crafting::CraftingResource,
-    Vec<core::dataflow::InventoryInfo>,
-) {
-    let mut content = Content::parse(STANDARD).unwrap();
-    content.blocks.retain(|block| block.automation.is_some());
-    content.generators.clear();
-    let resolved = content.resolve().unwrap();
-    let blocks = content
-        .blocks
-        .into_iter()
-        .map(|block| block.display_name)
-        .collect();
-    let items = content
-        .items
-        .into_iter()
-        .map(|item| item.display_name)
-        .collect();
-    let inventories = resolved
-        .inventories
-        .into_iter()
-        .map(|(_, info)| core::dataflow::InventoryInfo {
-            kind: info.kind,
-            max_variety: info.max_variety,
-            max_stack: info.max_stack,
-        })
-        .collect();
-    (
-        blocks,
-        items,
-        resolved.equipment,
-        resolved.logistics,
-        resolved.crafting,
-        inventories,
-    )
-}
-
-#[cfg(test)]
 mod tests {
     use native_core as core;
 

@@ -31,54 +31,58 @@ struct Game {
     version: i64,
 }
 
-fn val<T: FromGodot + Default>(d: &VarDictionary, k: &str) -> T {
-    d.get(k).and_then(|v| v.try_to().ok()).unwrap_or_default()
-}
-
 impl Game {
     fn new(context: core::Context) -> Self {
         let f = &context.dataflow;
         let items = inventory::catalog(f)
-            .iter_shared()
-            .map(|(i, d)| {
-                let i = i.to::<i64>();
-                let d = d.to();
+            .into_iter()
+            .map(|item| {
+                let id = i64::from(item.id);
                 (
-                    i,
+                    id,
                     types::ItemInfo::make(
-                        i,
-                        val(&d, "title"),
-                        val(&d, "image"),
-                        val(&d, "description"),
+                        id,
+                        item.title.as_str().into(),
+                        item.image.as_str().into(),
+                        item.description.as_str().into(),
                     ),
                 )
             })
             .collect();
         let blocks = equipment::catalog(f)
-            .iter_shared()
-            .map(|(i, d)| {
-                let i = i.to::<i64>();
-                let d = d.to();
+            .into_iter()
+            .map(|b| {
+                let id = i64::from(b.id);
                 (
-                    i,
+                    id,
                     types::BlockInfo::make(
-                        i,
-                        val(&d, "item_id"),
-                        val(&d, "title"),
-                        val(&d, "size"),
-                        val(&d, "role"),
-                        val(&d, "belt"),
-                        val(&d, "input"),
-                        val(&d, "output"),
+                        id,
+                        b.item_id.into(),
+                        b.title.as_str().into(),
+                        Vector2i::new(b.size.x, b.size.y),
+                        b.role.as_str().into(),
+                        b.belt,
+                        b.input,
+                        b.output,
                     ),
                 )
             })
             .collect();
         let recipes = crafting::recipes(f)
             .into_iter()
-            .map(|v| {
-                let id = v.bind().recipe_id;
-                (id, v)
+            .map(|(i, p)| {
+                let id = i as i64;
+                (
+                    id,
+                    types::RecipeInfo::make(
+                        id,
+                        types::stacks(&p.take),
+                        types::stacks(&p.give),
+                        p.ticks as i64,
+                        p.machine.map_or(-1, i64::from),
+                        p.score as i64,
+                    ),
+                )
             })
             .collect();
         Self {
@@ -99,45 +103,50 @@ fn vec(p: Vector2) -> Vec2 {
     Vec2::new(p.x, p.y)
 }
 
-fn selection(f: &core::dataflow::Dataflow, m: i64, p: Vector2) -> Option<Gd<types::SelectionInfo>> {
-    let d = selection::SelectionSystem::inspect(f, m.try_into().ok()?, vec(p));
-    if d.is_empty() {
-        return None;
+fn selection_mode(mode: i64) -> Option<selection::SelectionMode> {
+    match mode {
+        types::SelectionMode::TILE => Some(selection::SelectionMode::Tile),
+        types::SelectionMode::BLOCK => Some(selection::SelectionMode::Block),
+        types::SelectionMode::ENTITY => Some(selection::SelectionMode::Entity),
+        _ => None,
     }
-    let min = val::<Vector2>(&d, "min");
+}
+
+fn selection(f: &core::dataflow::Dataflow, m: i64, p: Vector2) -> Option<Gd<types::SelectionInfo>> {
+    let s = selection::SelectionSystem::select(f, selection_mode(m)?, vec(p))?;
+    let min = Vector2::new(s.rect.min.x, s.rect.min.y);
+    let max = Vector2::new(s.rect.max.x, s.rect.max.y);
     Some(types::SelectionInfo::make(
-        val(&d, "title"),
-        Rect2::new(min, val::<Vector2>(&d, "max") - min),
-        val(&d, "harvest"),
+        s.title.as_str().into(),
+        Rect2::new(min, max - min),
+        s.is_harvestable(),
     ))
 }
 
 fn equipment(f: &core::dataflow::Dataflow, p: Vector2i) -> Option<Gd<types::EquipmentInfo>> {
-    let d = equipment::inspect(f, cellv(p));
-    if d.is_empty() {
-        return None;
-    }
+    let info = equipment::inspect(f, cellv(p))?;
     let mut slots = VarDictionary::new();
-    for (k, v) in val::<VarDictionary>(&d, "slots").iter_shared() {
-        let items: Array<Gd<types::ItemStack>> = v
-            .to::<VarArray>()
-            .iter_shared()
-            .map(|x| {
-                let x = x.to();
-                types::ItemStack::make(val(&x, "kind"), val(&x, "amount"))
-            })
-            .collect();
-        slots.set(&k, &items);
+    for (slot, items) in info.slots {
+        slots.set(slot, &types::stacks(&items));
     }
     Some(types::EquipmentInfo::make(
-        val(&d, "kind"),
+        info.kind.into(),
         p,
-        val(&d, "enabled"),
-        val(&d, "status"),
-        val(&d, "elapsed"),
-        val(&d, "ticks"),
+        info.enabled,
+        info.status.into(),
+        info.elapsed.into(),
+        info.ticks.into(),
         slots,
     ))
+}
+
+fn line(l: logistics::LineInfo) -> Gd<types::LineInfo> {
+    let path: PackedVector2Array = l
+        .path
+        .into_iter()
+        .map(|p| Vector2::new(p.x, p.y))
+        .collect();
+    types::LineInfo::make(l.id, path, l.progress, l.blocked)
 }
 
 fn craft_error(error: crafting::Failure) -> (i64, &'static str) {
@@ -675,18 +684,20 @@ impl SelectionAPI {
     fn can_harvest(&self, mode: i64, world_position: Vector2) -> bool {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
-        selection(f, mode, world_position).is_some_and(|x| x.bind().harvestable)
+        selection_mode(mode)
+            .and_then(|m| selection::SelectionSystem::select(f, m, vec(world_position)))
+            .is_some_and(|s| s.is_harvestable())
     }
 
     #[func]
     fn harvest(&self, mode: i64, world_position: Vector2) -> Gd<types::ActionResult> {
         session!(self, game, closed());
         let f = &mut game.context.dataflow;
-        if !(types::SelectionMode::TILE..types::SelectionMode::COUNT).contains(&mode) {
+        let Some(mode) = selection_mode(mode) else {
             return invalid();
-        }
+        };
         action(
-            selection::SelectionSystem::harvest(f, mode as i32, vec(world_position)),
+            selection::SelectionSystem::harvest(f, mode, vec(world_position)),
             types::ErrorCode::INVALID_OPERATION,
         )
     }
@@ -817,14 +828,14 @@ impl LogisticsAPI {
     fn get_line(&self, line_id: i64) -> Option<Gd<types::LineInfo>> {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
-        logistics::lines(f, Some(line_id)).get(0)
+        logistics::lines(f, Some(line_id)).into_iter().next().map(line)
     }
 
     #[func]
     fn get_lines(&self) -> Array<Gd<types::LineInfo>> {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
-        logistics::lines(f, None)
+        logistics::lines(f, None).into_iter().map(line).collect()
     }
 }
 

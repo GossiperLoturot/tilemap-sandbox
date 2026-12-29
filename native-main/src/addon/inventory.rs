@@ -1,5 +1,11 @@
-use godot::prelude::*;
 use native_core as core;
+
+pub struct ItemInfo {
+    pub id: u16,
+    pub title: String,
+    pub image: String,
+    pub description: String,
+}
 
 pub struct CatalogEntry {
     pub id: u16,
@@ -36,30 +42,29 @@ pub fn drain_events(flow: &core::dataflow::Dataflow) -> Vec<core::dataflow::Item
 
 impl core::dataflow::Resource for InventoryResource {}
 
-pub fn catalog(flow: &core::dataflow::Dataflow) -> VarDictionary {
-    let mut result = VarDictionary::new();
+pub fn catalog(flow: &core::dataflow::Dataflow) -> Vec<ItemInfo> {
     let cell = flow.find_resources::<InventoryResource>().unwrap();
     let catalog = cell.borrow().unwrap();
-    for entry in &catalog.entries {
-        let item = flow.get_item_archetype(entry.id).unwrap();
-        result.set(
-            entry.id,
-            &vdict! {
-                "title" => item.display_name.as_str(),
-                "image" => entry.icon.as_str(),
-                "description" => item.description.as_str(),
-            },
-        );
-    }
-    result
+    catalog
+        .entries
+        .iter()
+        .map(|entry| {
+            let item = flow.get_item_archetype(entry.id).unwrap();
+            ItemInfo {
+                id: entry.id,
+                title: item.display_name.clone(),
+                image: entry.icon.clone(),
+                description: item.description.clone(),
+            }
+        })
+        .collect()
 }
 
-pub fn items(flow: &core::dataflow::Dataflow, id: core::dataflow::InventoryId) -> VarArray {
-    let mut rows = VarArray::new();
-    for stack in &flow.get_inventory(id).unwrap().stacks {
-        rows.push(&vdict! {"kind" => stack.archetype_id, "amount" => stack.amount});
-    }
-    rows
+pub fn items(
+    flow: &core::dataflow::Dataflow,
+    id: core::dataflow::InventoryId,
+) -> Vec<core::dataflow::ItemStack> {
+    flow.get_inventory(id).unwrap().stacks.clone()
 }
 
 #[derive(Debug)]

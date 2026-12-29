@@ -1,9 +1,14 @@
 use glam::*;
-use godot::prelude::*;
 use native_core as core;
 
 use crate::addon::{CommandError, breakable, item_entity, particle};
-use crate::types;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionMode {
+    Tile = 1,
+    Block = 2,
+    Entity = 3,
+}
 
 pub enum Target {
     Tile(core::dataflow::TileId, breakable::TileHarvest),
@@ -17,12 +22,18 @@ pub struct Selection {
     pub target: Target,
 }
 
+impl Selection {
+    pub fn is_harvestable(&self) -> bool {
+        !matches!(self.target, Target::View)
+    }
+}
+
 pub struct SelectionSystem;
 
 impl SelectionSystem {
     pub fn harvest(
         f: &mut core::dataflow::Dataflow,
-        mode: i32,
+        mode: SelectionMode,
         p: Vec2,
     ) -> Result<(), CommandError> {
         let Some(s) = SelectionSystem::select(f, mode, p) else {
@@ -31,11 +42,15 @@ impl SelectionSystem {
         breakable::BreakableSystem::harvest(f, s)
     }
 
-    pub fn select(flow: &core::dataflow::Dataflow, mode: i32, position: Vec2) -> Option<Selection> {
+    pub fn select(
+        flow: &core::dataflow::Dataflow,
+        mode: SelectionMode,
+        position: Vec2,
+    ) -> Option<Selection> {
         let coord = position.floor().as_ivec2();
 
-        match i64::from(mode) {
-            types::SelectionMode::TILE => {
+        match mode {
+            SelectionMode::Tile => {
                 let id = *flow.find_tile_with_point(coord)?;
                 let t = flow.get_tile(id).ok()?;
                 let archetype = flow.get_tile_archetype(t.archetype_id).ok()?;
@@ -51,7 +66,7 @@ impl SelectionSystem {
                     target,
                 })
             }
-            types::SelectionMode::BLOCK => {
+            SelectionMode::Block => {
                 let id = *flow
                     .find_block_with_point(coord)
                     .or_else(|| flow.find_block_with_hint_point(position).min())?;
@@ -69,7 +84,7 @@ impl SelectionSystem {
                     target,
                 })
             }
-            types::SelectionMode::ENTITY => {
+            SelectionMode::Entity => {
                 let drops = flow
                     .find_resources::<item_entity::ItemEntityResource>()
                     .ok()?;
@@ -106,15 +121,6 @@ impl SelectionSystem {
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                     .map(|(_, s)| s)
             }
-            _ => None,
         }
-    }
-
-    pub fn inspect(flow: &core::dataflow::Dataflow, mode: i32, position: Vec2) -> VarDictionary {
-        let Some(s) = Self::select(flow, mode, position) else {
-            return Default::default();
-        };
-        let v = |position: Vec2| Vector2::new(position.x, position.y);
-        vdict! {"title"=>s.title.as_str(),"min"=>v(s.rect.min),"max"=>v(s.rect.max),"harvest"=>!matches!(s.target,Target::View)}
     }
 }

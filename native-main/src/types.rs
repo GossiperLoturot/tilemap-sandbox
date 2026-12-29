@@ -1,6 +1,8 @@
 use godot::prelude::*;
 use native_core as core;
 
+use crate::addon::{equipment, selection};
+
 // Immutable Godot records, constructed only by the extension.
 macro_rules! record {
     ($name:ident, $($key:ident: $ty:ty),+) => {
@@ -86,11 +88,11 @@ impl SelectionMode {
     #[constant]
     pub const NONE: i64 = 0;
     #[constant]
-    pub const TILE: i64 = 1;
+    pub const TILE: i64 = selection::SelectionMode::Tile as i64;
     #[constant]
-    pub const BLOCK: i64 = 2;
+    pub const BLOCK: i64 = selection::SelectionMode::Block as i64;
     #[constant]
-    pub const ENTITY: i64 = 3;
+    pub const ENTITY: i64 = selection::SelectionMode::Entity as i64;
     #[constant]
     pub const COUNT: i64 = 4;
 }
@@ -102,11 +104,11 @@ pub struct InventorySlot {}
 #[godot_api]
 impl InventorySlot {
     #[constant]
-    pub const INPUT: i64 = 0;
+    pub const INPUT: i64 = equipment::INPUT as i64;
     #[constant]
-    pub const PROCESSING: i64 = 1;
+    pub const PROCESSING: i64 = equipment::PROCESSING as i64;
     #[constant]
-    pub const OUTPUT: i64 = 2;
+    pub const OUTPUT: i64 = equipment::OUTPUT as i64;
     #[constant]
     pub const COUNT: i64 = 3;
 }

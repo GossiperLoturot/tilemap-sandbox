@@ -1,15 +1,33 @@
 use glam::*;
-use godot::prelude::*;
 use native_core as core;
 
 use crate::addon::{CommandError, inventory, item_entity, logistics};
-use crate::types;
 
 type Outcome = Result<(), CommandError>;
 
-pub const INPUT: u16 = types::InventorySlot::INPUT as u16;
-pub const PROCESSING: u16 = types::InventorySlot::PROCESSING as u16;
-pub const OUTPUT: u16 = types::InventorySlot::OUTPUT as u16;
+pub const INPUT: u16 = 0;
+pub const PROCESSING: u16 = 1;
+pub const OUTPUT: u16 = 2;
+
+pub struct CatalogEntry {
+    pub id: u16,
+    pub item_id: u16,
+    pub title: String,
+    pub size: IVec2,
+    pub role: String,
+    pub belt: bool,
+    pub input: bool,
+    pub output: bool,
+}
+
+pub struct Inspection {
+    pub kind: u16,
+    pub enabled: bool,
+    pub status: &'static str,
+    pub elapsed: u32,
+    pub ticks: u32,
+    pub slots: Vec<(u16, Vec<core::dataflow::ItemStack>)>,
+}
 
 #[derive(Clone)]
 pub struct ProcessInfo {
@@ -129,11 +147,6 @@ impl EquipmentResource {
         let state = self.states.get_mut(&id)?;
         Some((info, state))
     }
-
-    #[cfg(test)]
-    pub fn definitions_mut(&mut self) -> &mut ahash::AHashMap<u16, EquipmentInfo> {
-        &mut self.definitions
-    }
 }
 
 pub struct EquipmentEventHandler;
@@ -178,24 +191,28 @@ pub fn find_equipment(
         .ok_or("Not equipment")
 }
 
-pub fn catalog(flow: &core::dataflow::Dataflow) -> VarDictionary {
+pub fn catalog(flow: &core::dataflow::Dataflow) -> Vec<CatalogEntry> {
     let cell = flow.find_resources::<EquipmentResource>().unwrap();
     let resource = cell.borrow().unwrap();
 
-    let mut result = VarDictionary::new();
-    for (id, name) in resource.catalog() {
-        let info = &resource.definitions()[id];
-        let size = flow.get_block_archetype(*id).unwrap().size;
-
-        result.set(
-            *id,
-            &vdict! {
-                "title" => name.as_str(),"role"=>info.role.as_str(), "belt" => info.belt, "input" => info.input, "output" => info.output,
-                "size" => Vector2i::new(size.x, size.y), "item_id" => info.item_id,
-            },
-        );
-    }
-    result
+    resource
+        .catalog()
+        .iter()
+        .map(|(id, name)| {
+            let info = &resource.definitions()[id];
+            let size = flow.get_block_archetype(*id).unwrap().size;
+            CatalogEntry {
+                id: *id,
+                item_id: info.item_id,
+                title: name.clone(),
+                size,
+                role: info.role.clone(),
+                belt: info.belt,
+                input: info.input,
+                output: info.output,
+            }
+        })
+        .collect()
 }
 
 pub fn can_place(flow: &core::dataflow::Dataflow, kind: u16, coord: IVec2) -> bool {
@@ -401,10 +418,8 @@ pub fn equipment_states(f: &core::dataflow::Dataflow) -> Vec<(IVec2, u16, &'stat
         .collect()
 }
 
-pub fn inspect(flow: &core::dataflow::Dataflow, coord: IVec2) -> VarDictionary {
-    let Ok(id) = find_equipment(flow, coord) else {
-        return Default::default();
-    };
+pub fn inspect(flow: &core::dataflow::Dataflow, coord: IVec2) -> Option<Inspection> {
+    let id = find_equipment(flow, coord).ok()?;
     let kind = flow.get_block(id).unwrap().archetype_id;
     let cell = flow.find_resources::<EquipmentResource>().unwrap();
     let resource = cell.borrow().unwrap();
@@ -413,13 +428,20 @@ pub fn inspect(flow: &core::dataflow::Dataflow, coord: IVec2) -> VarDictionary {
     let ticks = info.process.as_ref().map_or(0, |p| p.ticks);
     let enabled = !state.stop_requested;
     let status = equipment_status(flow, id, info, state);
-    let mut slots = VarDictionary::new();
+    let mut slots = Vec::new();
     for &slot in info.inventory_roles() {
         if let Some(inventory_id) = info.inventory(flow, id, slot) {
-            slots.set(slot, &inventory::items(flow, inventory_id));
+            slots.push((slot, inventory::items(flow, inventory_id)));
         }
     }
-    vdict! {"kind"=>kind,"enabled"=>enabled,"status"=>status,"elapsed"=>state.elapsed,"ticks"=>ticks,"slots"=>&slots}
+    Some(Inspection {
+        kind,
+        enabled,
+        status,
+        elapsed: state.elapsed,
+        ticks,
+        slots,
+    })
 }
 
 pub fn transfer(
