@@ -12,7 +12,7 @@ pub enum PlayerState {
 
 pub struct PlayerResource {
     current: Option<core::dataflow::EntityId>,
-    input: Option<Vec2>,
+
     state: PlayerState,
     settings: PlayerSettings,
     reverse: bool,
@@ -28,7 +28,7 @@ impl PlayerResource {
     pub fn new(settings: PlayerSettings) -> Self {
         Self {
             current: Default::default(),
-            input: Default::default(),
+
             state: PlayerState::Wait,
             settings,
             reverse: false,
@@ -56,7 +56,8 @@ impl core::dataflow::EventHandler<core::dataflow::EntityId> for PlayerEventHandl
         resource.current = Some(id);
     }
 
-    fn on_remove(&self, dataflow: &mut core::dataflow::Dataflow, _id: core::dataflow::EntityId) {
+    fn on_remove(&self, dataflow: &mut core::dataflow::Dataflow, id: core::dataflow::EntityId) {
+        super::interaction::remove_entity(dataflow, id);
         let resource = dataflow.find_resources::<PlayerResource>().unwrap();
         let mut resource = resource
             .borrow_mut()
@@ -90,6 +91,7 @@ impl PlayerSystem {
     pub fn process(
         dataflow: &mut core::dataflow::Dataflow,
         delta_secs: f32,
+        input: Vec2,
     ) -> Result<(), PlayerError> {
         let resource = dataflow.find_resources::<PlayerResource>()?;
         let mut resource = resource
@@ -99,7 +101,7 @@ impl PlayerSystem {
         let entity_id = resource.current.ok_or(PlayerError::NotFound)?;
         let mut entity = dataflow.get_entity(entity_id).unwrap().clone();
 
-        if let Some(input) = resource.input.take() {
+        {
             let is_move = input.length_squared() > f32::EPSILON;
 
             if is_move {
@@ -137,28 +139,12 @@ impl PlayerSystem {
                 };
         }
 
-        dataflow.move_entity(entity_id, entity.coord).unwrap();
+        super::movement::move_entity(dataflow, entity_id, entity.coord).unwrap();
         dataflow
             .modify_entity_variant(entity_id, entity.variant)
             .unwrap();
         dataflow.modify_entity_tick(entity_id, entity.tick).unwrap();
 
-        Ok(())
-    }
-
-    pub fn queue_input(
-        dataflow: &mut core::dataflow::Dataflow,
-        input: Vec2,
-    ) -> Result<(), PlayerError> {
-        let resource = dataflow.find_resources::<PlayerResource>()?;
-        let mut resource = resource
-            .borrow_mut()
-            .map_err(core::dataflow::DataflowError::from)?;
-
-        if resource.input.is_some() {
-            return Err(PlayerError::AlreadyExist);
-        }
-        resource.input = Some(input);
         Ok(())
     }
 }
@@ -204,7 +190,7 @@ impl PlayerSpawnSystem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlayerError {
     DataflowError(core::dataflow::DataflowError),
-    AlreadyExist,
+
     NotFound,
 }
 
@@ -212,7 +198,7 @@ impl std::fmt::Display for PlayerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::DataflowError(e) => e.fmt(f),
-            Self::AlreadyExist => write!(f, "already exist error"),
+
             Self::NotFound => write!(f, "not found error"),
         }
     }

@@ -35,18 +35,22 @@ impl ItemEntityResource {
         self.drops.get(&id).copied()
     }
 
+    #[cfg(test)]
     pub fn contains(&self, id: core::dataflow::EntityId) -> bool {
         self.drops.contains_key(&id)
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.drops.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.drops.is_empty()
     }
 
+    #[cfg(test)]
     pub fn iter(
         &self,
     ) -> impl Iterator<Item = (core::dataflow::EntityId, core::dataflow::ItemStack)> + '_ {
@@ -58,6 +62,7 @@ pub struct ItemEntityEventHandler;
 
 impl core::dataflow::EventHandler<core::dataflow::EntityId> for ItemEntityEventHandler {
     fn on_remove(&self, flow: &mut core::dataflow::Dataflow, id: core::dataflow::EntityId) {
+        super::movement::remove(flow, id);
         flow.find_resources::<ItemEntityResource>()
             .unwrap()
             .borrow_mut()
@@ -141,7 +146,7 @@ impl ItemEntitySystem {
                 }
                 inventory::collected(flow, collected);
             } else {
-                let _ = flow.move_entity(id, next);
+                let _ = super::movement::move_entity(flow, id, next);
             }
         }
     }

@@ -166,6 +166,7 @@ impl core::dataflow::EventHandler<core::dataflow::BlockId> for EquipmentEventHan
     }
 
     fn on_remove(&self, flow: &mut core::dataflow::Dataflow, id: core::dataflow::BlockId) {
+        super::interaction::remove_block(flow, id);
         let cell = flow.find_resources::<EquipmentResource>().unwrap();
         cell.borrow_mut().unwrap().states.remove(&id);
         if let Ok(log_cell) = flow.find_resources::<logistics::LogisticsResource>() {
@@ -215,11 +216,7 @@ pub fn catalog(flow: &core::dataflow::Dataflow) -> Vec<CatalogEntry> {
         .collect()
 }
 
-pub fn can_place(flow: &core::dataflow::Dataflow, kind: u16, coord: IVec2) -> bool {
-    placement_item(flow, kind, coord).is_ok()
-}
-
-fn placement_item(
+pub(super) fn placement_item(
     flow: &core::dataflow::Dataflow,
     kind: u16,
     coord: IVec2,

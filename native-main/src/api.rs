@@ -2,11 +2,21 @@ use glam::*;
 use godot::prelude::*;
 use native_core as core;
 
+use crate::addon::interaction::{
+    self, InteractionInput as ActionInput, InteractionResource, InteractionSystem,
+    InteractionTarget as Target,
+};
 use crate::addon::{
     CommandError, animal, automation, content, crafting, equipment, generator, inventory,
     item_entity, logistics, particle, player, selection,
 };
 use crate::types;
+use core::dataflow::Dataflow;
+use types::InventoryTarget;
+use types::{
+    ActionResult, ErrorCode, InteractionInfo, InteractionInput, InteractionResult,
+    InteractionTarget,
+};
 
 // Keep the owner alive while a wrapper borrows the current session.
 macro_rules! session {
@@ -28,7 +38,8 @@ struct Game {
     items: std::collections::BTreeMap<i64, Gd<types::ItemInfo>>,
     blocks: std::collections::BTreeMap<i64, Gd<types::BlockInfo>>,
     recipes: std::collections::BTreeMap<i64, Gd<types::RecipeInfo>>,
-    version: i64,
+    session: u64,
+    watches: std::collections::HashMap<u64, (Gd<types::InventoryTarget>, u64)>,
 }
 
 impl Game {
@@ -85,13 +96,26 @@ impl Game {
                 )
             })
             .collect();
-        Self {
-            version: inventory::version(f),
+        let mut game = Self {
+            session: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
+            watches: Default::default(),
             items,
             blocks,
             recipes,
             context,
-        }
+        };
+        game.context
+            .dataflow
+            .find_resources::<interaction::InteractionDefinitions>()
+            .unwrap()
+            .borrow_mut()
+            .unwrap()
+            .session = game.session;
+        game.bag(None, 0);
+        game
     }
 }
 
@@ -119,7 +143,7 @@ fn selection(f: &core::dataflow::Dataflow, m: i64, p: Vector2) -> Option<Gd<type
     Some(types::SelectionInfo::make(
         s.title.as_str().into(),
         Rect2::new(min, max - min),
-        s.is_harvestable(),
+        InteractionTarget::make(f, Target::new(f, m as usize, s.id)?),
     ))
 }
 
@@ -141,11 +165,7 @@ fn equipment(f: &core::dataflow::Dataflow, p: Vector2i) -> Option<Gd<types::Equi
 }
 
 fn line(l: logistics::LineInfo) -> Gd<types::LineInfo> {
-    let path: PackedVector2Array = l
-        .path
-        .into_iter()
-        .map(|p| Vector2::new(p.x, p.y))
-        .collect();
+    let path: PackedVector2Array = l.path.into_iter().map(|p| Vector2::new(p.x, p.y)).collect();
     types::LineInfo::make(l.id, path, l.progress, l.blocked)
 }
 
@@ -244,6 +264,12 @@ pub struct Context {
     #[var(no_set)]
     world: Gd<WorldAPI>,
     #[var(no_set)]
+    vehicle: Gd<VehicleAPI>,
+    #[var(no_set)]
+    entity: Gd<EntityAPI>,
+    #[var(no_set)]
+    interaction: Gd<InteractionAPI>,
+    #[var(no_set)]
     player: Gd<PlayerAPI>,
     #[var(no_set)]
     catalog: Gd<CatalogAPI>,
@@ -267,6 +293,18 @@ impl IObject for Context {
         let state = std::rc::Rc::new(std::cell::RefCell::new(None));
         Self {
             base,
+            entity: Gd::from_init_fn(|base| EntityAPI {
+                base,
+                state: std::rc::Rc::downgrade(&state),
+            }),
+            vehicle: Gd::from_init_fn(|base| VehicleAPI {
+                base,
+                state: std::rc::Rc::downgrade(&state),
+            }),
+            interaction: Gd::from_init_fn(|base| InteractionAPI {
+                base,
+                state: std::rc::Rc::downgrade(&state),
+            }),
             world: Gd::from_init_fn(|base| WorldAPI {
                 base,
                 state: std::rc::Rc::downgrade(&state),
@@ -388,9 +426,24 @@ impl Context {
             return;
         }
 
+        context
+            .dataflow
+            .find_resources::<crate::addon::movement::MovementResource>()
+            .unwrap()
+            .borrow_mut()
+            .unwrap()
+            .begin_frame(delta_secs);
+        let walking = context
+            .dataflow
+            .find_resources::<InteractionResource>()
+            .unwrap()
+            .borrow()
+            .unwrap()
+            .walk();
         // player system
         if player::PlayerSystem::current(&context.dataflow).is_some()
-            && let Err(e) = player::PlayerSystem::process(&mut context.dataflow, delta_secs)
+            && let Err(e) =
+                player::PlayerSystem::process(&mut context.dataflow, delta_secs, walking)
         {
             godot_error!("{e:?}");
             return;
@@ -403,12 +456,27 @@ impl Context {
             return;
         }
 
+        InteractionSystem::process(&mut context.dataflow, delta_secs);
         let collected = inventory::drain_events(&context.dataflow);
-        let v = inventory::version(&context.dataflow);
-        let old = std::mem::replace(&mut g.version, v);
+        let mut changes = vec![];
+        g.watches.retain(|&id, (t, old)| {
+            if resolve(&context.dataflow, g.session, t) != Some(id) {
+                return false;
+            }
+            let v = context.dataflow.get_inventory(id).unwrap().version;
+            if *old != v {
+                *old = v;
+                changes.push((t.clone(), v));
+            }
+            true
+        });
         drop(state);
-        if old != v {
-            notify(&self.inventory, "global_changed", &[v.to_variant()]);
+        for (t, v) in changes {
+            notify(
+                &self.inventory,
+                "changed",
+                &[t.to_variant(), (v as i64).to_variant()],
+            )
         }
         for x in collected {
             notify(
@@ -469,6 +537,29 @@ pub struct PlayerAPI {
 #[godot_api]
 impl PlayerAPI {
     #[func]
+    fn get_target(&self) -> Option<Gd<types::InteractionTarget>> {
+        session!(self, g, None);
+        let f = &g.context.dataflow;
+        Some(InteractionTarget::make(f, actor(f).ok()?))
+    }
+    #[func]
+    fn get_control_target(&self) -> Option<Gd<InteractionTarget>> {
+        session!(self, g, None);
+        let f = &g.context.dataflow;
+        Some(InteractionTarget::make(
+            f,
+            f.find_resources::<InteractionResource>()
+                .unwrap()
+                .borrow()
+                .unwrap()
+                .mount
+                .vehicle()
+                .filter(|t| t.valid(f))
+                .unwrap_or(actor(f).ok()?),
+        ))
+    }
+
+    #[func]
     fn spawn(&self) -> Gd<types::ActionResult> {
         session!(self, game, closed());
         let f = &mut game.context.dataflow;
@@ -493,21 +584,6 @@ impl PlayerAPI {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
         player::PlayerSystem::location(f).map_or(Vector2::ZERO, |p| Vector2::new(p.x, p.y))
-    }
-
-    #[func]
-    fn queue_movement(&self, direction: Vector2) {
-        session!(self, game, Default::default());
-        let context = &mut game.context;
-        if !direction.is_finite() {
-            return;
-        }
-        let input = direction;
-
-        let input = Vec2::new(input.x, input.y);
-        if let Err(e) = player::PlayerSystem::queue_input(&mut context.dataflow, input) {
-            godot_error!("{e:?}")
-        }
     }
 }
 
@@ -564,103 +640,164 @@ pub struct InventoryAPI {
     state: std::rc::Weak<Shared>,
 }
 
+fn resolve(f: &Dataflow, session: u64, target: &Gd<InventoryTarget>) -> Option<u64> {
+    let r = target.bind();
+    if r.session != session {
+        return None;
+    }
+    let Some(owner) = &r.owner else {
+        return inventory::global(f);
+    };
+    let t = owner.bind().live(f)?;
+    if !t.valid(f) {
+        return None;
+    }
+    match t.kind() {
+        2 => {
+            let b = f.get_block(t.id()).ok()?;
+            let resource = f.find_resources::<equipment::EquipmentResource>().ok()?;
+            let eq = resource.borrow().ok()?;
+            eq.definition(b.archetype_id)?
+                .inventory(f, t.id(), r.slot_id.try_into().ok()?)
+        }
+        3 if r.slot_id == types::InventorySlot::CARGO => f.get_entity_inventory(t.id(), 0),
+        _ => None,
+    }
+}
+impl Game {
+    fn bag(
+        &mut self,
+        owner: Option<Gd<InteractionTarget>>,
+        slot_id: i64,
+    ) -> Option<Gd<InventoryTarget>> {
+        let t = Gd::from_object(InventoryTarget {
+            owner,
+            slot_id,
+            session: self.session,
+        });
+        let id = resolve(&self.context.dataflow, self.session, &t)?;
+        let v = self.context.dataflow.get_inventory(id).ok()?.version;
+        if let Some((old, _)) = self.watches.get(&id)
+            && resolve(&self.context.dataflow, self.session, old) == Some(id)
+        {
+            return Some(old.clone());
+        }
+        self.watches.insert(id, (t.clone(), v));
+        Some(t)
+    }
+}
 #[godot_api]
 impl InventoryAPI {
-    fn transfer_equipment(
+    #[signal]
+    fn changed(target: Gd<InventoryTarget>, version: i64);
+    #[signal]
+    fn item_collected(item_id: i64, amount: i64);
+    #[func]
+    fn get_global(&self) -> Option<Gd<InventoryTarget>> {
+        session!(self, g, None);
+        g.bag(None, 0)
+    }
+    #[func]
+    fn get_target(
         &self,
-        cell: Vector2i,
+        owner: Gd<InteractionTarget>,
         slot_id: i64,
+    ) -> Option<Gd<InventoryTarget>> {
+        session!(self, g, None);
+        g.bag(Some(owner), slot_id)
+    }
+    #[func]
+    fn get_items(&self, target: Gd<InventoryTarget>) -> Array<Gd<types::ItemStack>> {
+        session!(self, g, Array::new());
+        let f = &g.context.dataflow;
+        resolve(f, g.session, &target)
+            .and_then(|id| f.get_inventory(id).ok())
+            .map_or_else(Array::new, |v| types::stacks(&v.stacks))
+    }
+    #[func]
+    fn get_version(&self, target: Gd<InventoryTarget>) -> i64 {
+        session!(self, g, -1);
+        let f = &g.context.dataflow;
+        resolve(f, g.session, &target)
+            .and_then(|id| f.get_inventory(id).ok())
+            .map_or(-1, |v| v.version as i64)
+    }
+    #[func]
+    fn get_stack_limit(&self, target: Gd<InventoryTarget>) -> i64 {
+        session!(self, g, 0);
+        let f = &g.context.dataflow;
+        resolve(f, g.session, &target)
+            .and_then(|id| f.get_inventory(id).ok())
+            .and_then(|v| f.get_inventory_archetype(v.archetype_id).ok())
+            .map_or(0, |v| v.max_stack as i64)
+    }
+    #[func]
+    fn get_amount(&self, target: Gd<InventoryTarget>, item_id: i64) -> i64 {
+        session!(self, g, 0);
+        let f = &g.context.dataflow;
+        resolve(f, g.session, &target)
+            .and_then(|id| f.get_item_amount(id, item_id.try_into().ok()?).ok())
+            .unwrap_or(0) as i64
+    }
+    #[func]
+    fn transfer(
+        &self,
+        source: Gd<InventoryTarget>,
+        destination: Gd<InventoryTarget>,
         item_id: i64,
         amount: i64,
-        direction: inventory::Direction,
     ) -> Gd<types::TransferResult> {
-        session!(self, game, transfer(closed(), 0));
-        let f = &mut game.context.dataflow;
-        if !game.items.contains_key(&item_id)
-            || !(1..=u32::MAX as i64).contains(&amount)
-            || !(0..types::InventorySlot::COUNT).contains(&slot_id)
+        session!(self, g, transfer(closed(), 0));
+        let f = &mut g.context.dataflow;
+        let bad = || transfer(invalid(), 0);
+        let (Some(src), Some(dst), Some(bag)) = (
+            resolve(f, g.session, &source),
+            resolve(f, g.session, &destination),
+            inventory::global(f),
+        ) else {
+            return bad();
+        };
+        if !g.items.contains_key(&item_id) || !(1..=u32::MAX as i64).contains(&amount) || src == dst
         {
-            return transfer(invalid(), 0);
+            return bad();
         }
-        match equipment::transfer(
-            f,
-            cellv(cell),
-            slot_id as u16,
-            item_id as u16,
-            amount as u32,
-            direction,
-        ) {
+        let (other, id, dir) = if src == bag {
+            (destination, dst, inventory::Direction::Deposit)
+        } else if dst == bag {
+            (source, src, inventory::Direction::Withdraw)
+        } else {
+            return bad();
+        };
+        let r = other.bind();
+        let Some(owner) = &r.owner else { return bad() };
+        let Some(t) = owner.bind().live(f) else {
+            return bad();
+        };
+        let result = if t.kind() == 2 {
+            equipment::transfer(
+                f,
+                t.cell(f),
+                r.slot_id as u16,
+                item_id as u16,
+                amount as u32,
+                dir,
+            )
+        } else {
+            if let Err(e) = actor(f).and_then(|a| {
+                f.find_resources::<InteractionResource>()
+                    .unwrap()
+                    .borrow()
+                    .unwrap()
+                    .preview(f, a, t, "cargo", Default::default())
+            }) {
+                return transfer(action(Err(e), ErrorCode::INVALID_OPERATION), 0);
+            }
+            inventory::transfer(f, bag, id, item_id as u16, amount as u32, dir)
+        };
+        match result {
             Ok(n) => transfer(ok(), n),
             Err(e) => transfer_error(e),
         }
-    }
-    #[func]
-    fn get_global_stack_limit(&self) -> i64 {
-        session!(self, game, 0);
-        let f = &game.context.dataflow;
-        inventory::stack_limit(f).into()
-    }
-    #[signal]
-    fn global_changed(version: i64);
-
-    #[signal]
-    fn item_collected(item_id: i64, amount: i64);
-
-    #[func]
-    fn get_global_items(&self) -> Array<Gd<types::ItemStack>> {
-        session!(self, game, Default::default());
-        let f = &mut game.context.dataflow;
-        types::stacks(inventory::global_items(f))
-    }
-
-    #[func]
-    fn get_global_version(&self) -> i64 {
-        session!(self, game, -1);
-        let f = &mut game.context.dataflow;
-        inventory::version(f)
-    }
-
-    #[func]
-    fn get_global_amount(&self, item_id: i64) -> i64 {
-        session!(self, game, Default::default());
-        let f = &mut game.context.dataflow;
-        item_id
-            .try_into()
-            .map_or(0, |id| inventory::amount(f, id).into())
-    }
-
-    #[func]
-    fn deposit_to_equipment(
-        &self,
-        cell: Vector2i,
-        slot_id: i64,
-        item_id: i64,
-        amount: i64,
-    ) -> Gd<types::TransferResult> {
-        self.transfer_equipment(
-            cell,
-            slot_id,
-            item_id,
-            amount,
-            inventory::Direction::Deposit,
-        )
-    }
-
-    #[func]
-    fn withdraw_from_equipment(
-        &self,
-        cell: Vector2i,
-        slot_id: i64,
-        item_id: i64,
-        amount: i64,
-    ) -> Gd<types::TransferResult> {
-        self.transfer_equipment(
-            cell,
-            slot_id,
-            item_id,
-            amount,
-            inventory::Direction::Withdraw,
-        )
     }
 }
 
@@ -678,28 +815,6 @@ impl SelectionAPI {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
         selection(f, mode, world_position)
-    }
-
-    #[func]
-    fn can_harvest(&self, mode: i64, world_position: Vector2) -> bool {
-        session!(self, game, Default::default());
-        let f = &mut game.context.dataflow;
-        selection_mode(mode)
-            .and_then(|m| selection::SelectionSystem::select(f, m, vec(world_position)))
-            .is_some_and(|s| s.is_harvestable())
-    }
-
-    #[func]
-    fn harvest(&self, mode: i64, world_position: Vector2) -> Gd<types::ActionResult> {
-        session!(self, game, closed());
-        let f = &mut game.context.dataflow;
-        let Some(mode) = selection_mode(mode) else {
-            return invalid();
-        };
-        action(
-            selection::SelectionSystem::harvest(f, mode, vec(world_position)),
-            types::ErrorCode::INVALID_OPERATION,
-        )
     }
 }
 
@@ -736,47 +851,6 @@ impl EquipmentAPI {
         let f = &mut game.context.dataflow;
         equipment(f, cell)
     }
-
-    #[func]
-    fn can_place(&self, block_type_id: i64, cell: Vector2i) -> bool {
-        session!(self, game, Default::default());
-        let f = &mut game.context.dataflow;
-        game.blocks.contains_key(&block_type_id)
-            && equipment::can_place(f, block_type_id as u16, cellv(cell))
-    }
-
-    #[func]
-    fn place(&self, block_type_id: i64, cell: Vector2i) -> Gd<types::ActionResult> {
-        session!(self, game, closed());
-        let f = &mut game.context.dataflow;
-        if !game.blocks.contains_key(&block_type_id) {
-            return invalid();
-        }
-        action(
-            equipment::place(f, block_type_id as u16, cellv(cell)),
-            types::ErrorCode::PLACEMENT_BLOCKED,
-        )
-    }
-
-    #[func]
-    fn remove(&self, cell: Vector2i) -> Gd<types::ActionResult> {
-        session!(self, game, closed());
-        let f = &mut game.context.dataflow;
-        action(
-            equipment::remove(f, cellv(cell)),
-            types::ErrorCode::INVALID_OPERATION,
-        )
-    }
-
-    #[func]
-    fn set_enabled(&self, cell: Vector2i, enabled: bool) -> Gd<types::ActionResult> {
-        session!(self, game, closed());
-        let f = &mut game.context.dataflow;
-        action(
-            equipment::enable(f, cellv(cell), enabled),
-            types::ErrorCode::INVALID_OPERATION,
-        )
-    }
 }
 
 #[derive(GodotClass)]
@@ -789,10 +863,21 @@ pub struct LogisticsAPI {
 #[godot_api]
 impl LogisticsAPI {
     #[func]
-    fn can_connect(&self, path: Array<Vector2i>) -> bool {
-        session!(self, game, Default::default());
-        let f = &mut game.context.dataflow;
-        logistics::can_connect(f, &route(path))
+    fn preview_connection(&self, path: Array<Vector2i>) -> Option<Gd<types::LinePreview>> {
+        session!(self, g, None);
+        let f = &g.context.dataflow;
+        let (err, cost, duration) = match logistics::plan_connection(f, &route(path)) {
+            Ok((_, _, c, d)) => (logistics::check_cost(f, c).err(), types::stacks(&[c]), d),
+            Err(e) => (Some(e), Array::new(), 0),
+        };
+        let (code, msg) = err.map_or((0, ""), |e| reason(e, ErrorCode::INVALID_CONNECTION));
+        Some(types::LinePreview::make(
+            code == 0,
+            code,
+            msg.into(),
+            cost,
+            duration.into(),
+        ))
     }
 
     #[func]
@@ -828,7 +913,10 @@ impl LogisticsAPI {
     fn get_line(&self, line_id: i64) -> Option<Gd<types::LineInfo>> {
         session!(self, game, Default::default());
         let f = &mut game.context.dataflow;
-        logistics::lines(f, Some(line_id)).into_iter().next().map(line)
+        logistics::lines(f, Some(line_id))
+            .into_iter()
+            .next()
+            .map(line)
     }
 
     #[func]
@@ -849,14 +937,6 @@ pub struct CraftingAPI {
 #[godot_api]
 impl CraftingAPI {
     #[func]
-    fn can_craft(&self, recipe_id: i64) -> bool {
-        session!(self, game, false);
-        game.recipes.contains_key(&recipe_id)
-            && crafting::plan(&game.context.dataflow, recipe_id as usize)
-                .error
-                .is_none()
-    }
-    #[func]
     fn craft(&self, recipe_id: i64) -> Gd<types::ActionResult> {
         session!(self, game, closed());
         if !game.recipes.contains_key(&recipe_id) {
@@ -871,7 +951,7 @@ impl CraftingAPI {
         }
     }
     #[func]
-    fn get_preview(&self, recipe_id: i64) -> Option<Gd<types::CraftPreview>> {
+    fn preview(&self, recipe_id: i64) -> Option<Gd<types::CraftPreview>> {
         session!(self, game, None);
         game.recipes.get(&recipe_id)?;
         let p = crafting::plan(&game.context.dataflow, recipe_id as usize);
@@ -915,5 +995,328 @@ impl RendererAPI {
         context
             .entity_field_view
             .update_view(&context.dataflow, rect);
+    }
+}
+
+fn actor(f: &Dataflow) -> Result<Target, CommandError> {
+    player::PlayerSystem::current(f)
+        .and_then(|id| Target::new(f, 3, id))
+        .ok_or(CommandError::NotFound("No player"))
+}
+fn read_input(i: Option<Gd<InteractionInput>>) -> Result<ActionInput, CommandError> {
+    let Some(i) = i else {
+        return Ok(Default::default());
+    };
+    let i = i.bind();
+    if !i.position.is_finite() || !i.direction.is_finite() || !i.strength.is_finite() {
+        return Err("Invalid input".into());
+    }
+    Ok(ActionInput {
+        position: vec(i.position),
+        direction: vec(i.direction),
+        strength: i.strength,
+    })
+}
+#[derive(GodotClass)]
+#[class(no_init)]
+pub struct InteractionAPI {
+    base: Base<RefCounted>,
+    state: std::rc::Weak<Shared>,
+}
+enum RequestMode {
+    Preview,
+    Execute,
+    Begin,
+}
+#[godot_api]
+impl InteractionAPI {
+    #[func]
+    fn item(&self, item_id: i64) -> Option<Gd<InteractionTarget>> {
+        session!(self, g, None);
+        let f = &g.context.dataflow;
+        Some(InteractionTarget::make(
+            f,
+            Target::new(f, 0, item_id.try_into().ok()?)?,
+        ))
+    }
+    #[func]
+    fn tile(&self, cell: Vector2i) -> Option<Gd<InteractionTarget>> {
+        session!(self, g, None);
+        let f = &g.context.dataflow;
+        Some(InteractionTarget::make(
+            f,
+            Target::new(f, 1, *f.find_tile_with_point(cellv(cell))?)?,
+        ))
+    }
+    #[func]
+    fn block(&self, cell: Vector2i) -> Option<Gd<InteractionTarget>> {
+        session!(self, g, None);
+        let f = &g.context.dataflow;
+        Some(InteractionTarget::make(
+            f,
+            Target::new(f, 2, *f.find_block_with_point(cellv(cell))?)?,
+        ))
+    }
+    #[func]
+    fn entity(&self, entity_id: i64) -> Option<Gd<InteractionTarget>> {
+        session!(self, g, None);
+        let f = &g.context.dataflow;
+        Some(InteractionTarget::make(
+            f,
+            Target::new(f, 3, entity_id.try_into().ok()?)?,
+        ))
+    }
+    #[func]
+    fn get_actions(&self, target: Gd<InteractionTarget>) -> Array<Gd<InteractionInfo>> {
+        session!(self, g, Array::new());
+        let f = &g.context.dataflow;
+        let Some(t) = target.bind().live(f) else {
+            return Array::new();
+        };
+        let cell = f.find_resources::<InteractionResource>().unwrap();
+        let resource = cell.borrow().unwrap();
+        resource
+            .actions(f, t)
+            .into_iter()
+            .map(|d| {
+                let (code, msg) = actor(f)
+                    .and_then(|a| resource.check(f, a, t, &d))
+                    .err()
+                    .map_or((0, ""), |e| reason(e, ErrorCode::INVALID_OPERATION));
+                InteractionInfo::make(
+                    d.id.as_str().into(),
+                    if d.title.is_empty() {
+                        d.id.as_str()
+                    } else {
+                        d.title.as_str()
+                    }
+                    .into(),
+                    d.input as i64,
+                    d.trigger as i64,
+                    code == 0,
+                    code,
+                    msg.into(),
+                )
+            })
+            .collect()
+    }
+    fn start(
+        &self,
+        t: Gd<InteractionTarget>,
+        id: StringName,
+        i: Option<Gd<InteractionInput>>,
+        mode: RequestMode,
+    ) -> Result<i64, CommandError> {
+        session!(self, g, Err("Closed".into()));
+        let f = &mut g.context.dataflow;
+        let t = t
+            .bind()
+            .live(f)
+            .ok_or(CommandError::NotFound("Target removed"))?;
+        let id = id.to_string();
+        if i.is_none()
+            && f.find_resources::<InteractionResource>()
+                .unwrap()
+                .borrow()
+                .unwrap()
+                .actions(f, t)
+                .iter()
+                .any(|d| d.id == id && d.input != interaction::InputKind::None)
+        {
+            return Err("Input required".into());
+        }
+        let actor = actor(f)?;
+        let input = read_input(i)?;
+        match mode {
+            RequestMode::Begin => InteractionSystem::start(f, actor, t, &id, input, true),
+            RequestMode::Execute => InteractionSystem::start(f, actor, t, &id, input, false),
+            RequestMode::Preview => f
+                .find_resources::<InteractionResource>()
+                .unwrap()
+                .borrow()
+                .unwrap()
+                .preview(f, actor, t, &id, input)
+                .map(|_| 0),
+        }
+    }
+    #[func]
+    fn execute(
+        &self,
+        target: Gd<InteractionTarget>,
+        action_id: StringName,
+        input: Option<Gd<InteractionInput>>,
+    ) -> Gd<ActionResult> {
+        self.instant(target, action_id, input, RequestMode::Execute)
+    }
+    #[func]
+    fn preview(
+        &self,
+        target: Gd<InteractionTarget>,
+        action_id: StringName,
+        input: Option<Gd<InteractionInput>>,
+    ) -> Gd<ActionResult> {
+        self.instant(target, action_id, input, RequestMode::Preview)
+    }
+    fn instant(
+        &self,
+        target: Gd<InteractionTarget>,
+        id: StringName,
+        input: Option<Gd<InteractionInput>>,
+        mode: RequestMode,
+    ) -> Gd<ActionResult> {
+        let code = if id.to_string() == "place" {
+            ErrorCode::PLACEMENT_BLOCKED
+        } else {
+            ErrorCode::INVALID_OPERATION
+        };
+        action(self.start(target, id, input, mode).map(|_| ()), code)
+    }
+    #[func]
+    fn begin(
+        &self,
+        target: Gd<InteractionTarget>,
+        action_id: StringName,
+        input: Option<Gd<InteractionInput>>,
+    ) -> Gd<InteractionResult> {
+        match self.start(target, action_id, input, RequestMode::Begin) {
+            Ok(h) => InteractionResult::make(true, 0, GString::new(), h),
+            Err(e) => {
+                let (c, m) = reason(e, ErrorCode::INVALID_OPERATION);
+                InteractionResult::make(false, c, m.into(), -1)
+            }
+        }
+    }
+    fn change(&self, h: i64, i: Option<Gd<InteractionInput>>, cancel: bool) -> Gd<ActionResult> {
+        session!(self, g, closed());
+        let f = &mut g.context.dataflow;
+        action(
+            actor(f).and_then(|a| {
+                f.find_resources::<InteractionResource>()
+                    .unwrap()
+                    .borrow_mut()
+                    .unwrap()
+                    .change(f, a, h, i.map(|x| read_input(Some(x))).transpose()?, cancel)
+            }),
+            ErrorCode::INVALID_OPERATION,
+        )
+    }
+    #[func]
+    fn update(&self, handle: i64, input: Gd<InteractionInput>) -> Gd<ActionResult> {
+        self.change(handle, Some(input), false)
+    }
+    #[func]
+    fn end(&self, handle: i64) -> Gd<ActionResult> {
+        self.change(handle, None, false)
+    }
+    #[func]
+    fn cancel(&self, handle: i64) -> Gd<ActionResult> {
+        self.change(handle, None, true)
+    }
+}
+
+#[derive(GodotClass)]
+#[class(no_init)]
+pub struct EntityAPI {
+    base: Base<RefCounted>,
+    state: std::rc::Weak<Shared>,
+}
+#[godot_api]
+impl EntityAPI {
+    #[func]
+    fn exists(&self, target: Gd<InteractionTarget>) -> bool {
+        session!(self, g, false);
+        let f = &g.context.dataflow;
+        let Some(t) = target.bind().live(f) else {
+            return false;
+        };
+        matches!(t, Target::Entity(_))
+    }
+    #[func]
+    fn get_info(&self, target: Gd<InteractionTarget>) -> Option<Gd<types::EntityInfo>> {
+        session!(self, g, None);
+        let f = &g.context.dataflow;
+        let t = target.bind().live(f)?;
+        if !matches!(t, Target::Entity(_)) {
+            return None;
+        }
+        let e = f.get_entity(t.id()).ok()?;
+        let a = f.get_entity_archetype(e.archetype_id).ok()?;
+        let (v, d) = f
+            .find_resources::<crate::addon::movement::MovementResource>()
+            .ok()?
+            .borrow()
+            .ok()?
+            .motion(t.id());
+        let pos = |p: Vec2| Vector2::new(p.x, p.y);
+        let damage = a.collision_rect.is_some();
+        let cell = f.find_resources::<InteractionResource>().ok()?;
+        let resource = cell.borrow().ok()?;
+        let mount = if resource.mount.rider() == Some(t) {
+            resource
+                .mount
+                .vehicle()
+                .filter(|m| m.valid(f))
+                .map(|m| InteractionTarget::make(f, m))
+        } else {
+            None
+        };
+        Some(types::EntityInfo::make(
+            t.id() as i64,
+            e.archetype_id.into(),
+            a.display_name.as_str().into(),
+            pos(e.coord),
+            pos(v),
+            pos(d),
+            if damage {
+                resource.combat.health(t).into()
+            } else {
+                -1
+            },
+            if damage { 100 } else { -1 },
+            damage,
+            mount,
+        ))
+    }
+}
+#[derive(GodotClass)]
+#[class(no_init)]
+pub struct VehicleAPI {
+    base: Base<RefCounted>,
+    state: std::rc::Weak<Shared>,
+}
+#[godot_api]
+impl VehicleAPI {
+    #[func]
+    fn get_info(&self, target: Gd<InteractionTarget>) -> Option<Gd<types::VehicleInfo>> {
+        session!(self, g, None);
+        let f = &g.context.dataflow;
+        let t = target.bind().live(f)?;
+        let cell = f.find_resources::<InteractionResource>().ok()?;
+        let sys = cell.borrow().ok()?;
+        if t.kind() != 3
+            || !sys.actions(&g.context.dataflow, t).iter().any(|d| {
+                matches!(
+                    d.behavior,
+                    interaction::Behavior::Mount | interaction::Behavior::Dismount
+                )
+            })
+        {
+            return None;
+        }
+        let aim = sys.mount.aim.get(&t).copied().unwrap_or_default();
+        Some(types::VehicleInfo::make(
+            t.id() as i64,
+            sys.mount.vehicle() == Some(t),
+            sys.mount.light.contains(&t),
+            Vector2::new(aim.x, aim.y),
+            if sys.mount.vehicle() == Some(t) {
+                sys.mount
+                    .rider()
+                    .map(|r| InteractionTarget::make(&g.context.dataflow, r))
+            } else {
+                None
+            },
+            g.context.dataflow.get_entity_inventory(t.id(), 0).is_some(),
+        ))
     }
 }

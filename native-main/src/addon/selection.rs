@@ -1,7 +1,7 @@
 use glam::*;
 use native_core as core;
 
-use crate::addon::{CommandError, breakable, item_entity, particle};
+use crate::addon::{breakable, item_entity, particle};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectionMode {
@@ -17,13 +17,14 @@ pub enum Target {
 }
 
 pub struct Selection {
+    pub id: u64,
     pub title: String,
     pub rect: core::Rect2,
     pub target: Target,
 }
 
 impl Selection {
-    pub fn is_harvestable(&self) -> bool {
+    pub fn is_breakable(&self) -> bool {
         !matches!(self.target, Target::View)
     }
 }
@@ -31,17 +32,6 @@ impl Selection {
 pub struct SelectionSystem;
 
 impl SelectionSystem {
-    pub fn harvest(
-        f: &mut core::dataflow::Dataflow,
-        mode: SelectionMode,
-        p: Vec2,
-    ) -> Result<(), CommandError> {
-        let Some(s) = SelectionSystem::select(f, mode, p) else {
-            return Err(CommandError::NotFound("Target not found"));
-        };
-        breakable::BreakableSystem::harvest(f, s)
-    }
-
     pub fn select(
         flow: &core::dataflow::Dataflow,
         mode: SelectionMode,
@@ -61,6 +51,7 @@ impl SelectionSystem {
                     .tile(t.archetype_id)
                     .map_or(Target::View, |info| Target::Tile(id, info.clone()));
                 Some(Selection {
+                    id,
                     title: archetype.display_name.clone(),
                     rect: core::Rect2::new(coord.as_vec2(), coord.as_vec2() + Vec2::ONE),
                     target,
@@ -79,6 +70,7 @@ impl SelectionSystem {
                     .block(b.archetype_id)
                     .map_or(Target::View, |drop| Target::Block(id, drop));
                 Some(Selection {
+                    id,
                     title: archetype.display_name.clone(),
                     rect: archetype.hint_rect(b.coord),
                     target,
@@ -112,6 +104,7 @@ impl SelectionSystem {
                         Some((
                             e.coord.distance_squared(position),
                             Selection {
+                                id: *id,
                                 title,
                                 rect: archetype.hint_rect(e.coord),
                                 target: Target::View,

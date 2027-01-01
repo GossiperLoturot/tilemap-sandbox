@@ -29,10 +29,12 @@ impl BreakableResource {
         self.blocks.get(&archetype_id).copied()
     }
 
+    #[cfg(test)]
     pub fn tiles(&self) -> &ahash::AHashMap<u16, TileHarvest> {
         &self.tiles
     }
 
+    #[cfg(test)]
     pub fn blocks(&self) -> &ahash::AHashMap<u16, Option<core::dataflow::ItemStack>> {
         &self.blocks
     }
@@ -43,7 +45,7 @@ impl core::dataflow::Resource for BreakableResource {}
 pub struct BreakableSystem;
 
 impl BreakableSystem {
-    pub fn harvest(
+    pub fn break_target(
         f: &mut core::dataflow::Dataflow,
         s: selection::Selection,
     ) -> Result<(), CommandError> {
@@ -219,8 +221,11 @@ mod tests {
         .unwrap();
         let bounds = hint_rect + coord.as_vec2();
         let center = (bounds.min + bounds.max) * 0.5;
+        let target =
+            selection::SelectionSystem::select(&f, selection::SelectionMode::Block, center)
+                .unwrap();
         assert_eq!(
-            selection::SelectionSystem::harvest(&mut f, selection::SelectionMode::Block, center),
+            breakable::BreakableSystem::break_target(&mut f, target),
             Ok(())
         );
         let particles = f.find_resources::<particle::ParticleResource>().unwrap();

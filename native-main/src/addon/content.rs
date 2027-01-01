@@ -34,6 +34,8 @@ struct Content {
 
 #[derive(serde::Deserialize)]
 struct TileDef {
+    #[serde(default)]
+    actions: Vec<super::interaction::InteractionDef>,
     id: String,
     display_name: String,
     #[serde(default)]
@@ -46,6 +48,8 @@ struct TileDef {
 
 #[derive(serde::Deserialize)]
 struct BlockDef {
+    #[serde(default)]
+    actions: Vec<super::interaction::InteractionDef>,
     id: String,
     display_name: String,
     #[serde(default)]
@@ -61,7 +65,15 @@ struct BlockDef {
 }
 
 #[derive(serde::Deserialize)]
+struct CargoDef {
+    max_variety: u32,
+    max_stack: u32,
+}
+#[derive(serde::Deserialize)]
 struct EntityDef {
+    cargo: Option<CargoDef>,
+    #[serde(default)]
+    actions: Vec<super::interaction::InteractionDef>,
     id: String,
     display_name: String,
     #[serde(default)]
@@ -84,6 +96,8 @@ enum ItemKindDef {
 
 #[derive(serde::Deserialize)]
 struct ItemDef {
+    #[serde(default)]
+    actions: Vec<super::interaction::InteractionDef>,
     #[serde(default, deserialize_with = "ItemKindDef::deserialize")]
     kind: core::dataflow::ItemKind,
     id: String,
@@ -433,6 +447,28 @@ impl Content {
                 },
             ));
         }
+        for entity in &self.entities {
+            if let Some(c) = &entity.cargo {
+                require(
+                    entity.behavior.is_none()
+                        && c.max_stack > 0
+                        && c.max_variety > 0
+                        && entity
+                            .actions
+                            .iter()
+                            .any(|a| a.behavior == super::interaction::Behavior::Mount),
+                    "Invalid cargo",
+                )?;
+                inventories.push((
+                    format!("inventory_entity:{}", entity.id),
+                    core::InventoryInfo {
+                        kind: core::dataflow::ItemKind::Solid,
+                        max_stack: c.max_stack,
+                        max_variety: c.max_variety,
+                    },
+                ));
+            }
+        }
         for (name, _) in &inventories {
             require(
                 !ids.contains_key(name.as_str()),
@@ -456,7 +492,39 @@ impl Content {
 
     fn into_builder(self) -> Result<core::ContextBuilder> {
         let resolved = self.resolve()?;
+        let ids = self.ids()?;
+        let mut defs = super::interaction::InteractionDefinitions::default();
+        for (id, v) in self.items.iter().enumerate() {
+            defs.add(0, id as u16, &v.actions)?;
+        }
+        for (&kind, info) in resolved.equipment.definitions() {
+            if !info.belt {
+                defs.register_place(info.item_id, kind)?;
+            }
+        }
+        for (id, v) in self.tiles.iter().enumerate() {
+            defs.add(1, id as u16, &v.actions)?;
+        }
+        for (id, v) in self.blocks.iter().enumerate() {
+            let mut list = v.actions.clone();
+            for a in &mut list {
+                if let Some(item) = &a.item {
+                    a.output = Some(lookup(&ids, item, Kind::Item, &v.id)?);
+                }
+            }
+            defs.add(2, id as u16, &list)?;
+        }
+        for (id, v) in self.entities.iter().enumerate() {
+            defs.add(3, id as u16, &v.actions)?;
+        }
+        defs.projectile = self
+            .entities
+            .iter()
+            .position(|v| v.id == "entity_arrow")
+            .map(|i| i as u16);
         let mut builder = core::ContextBuilder::new();
+        builder.add_resource(|_| super::movement::MovementResource::default());
+        builder.add_resource(|_| super::interaction::InteractionResource::default());
         for tile in self.tiles {
             let sprites = load_sprites(&tile.id, tile.sprites)?;
             builder.add_tile(tile.id, move |_| core::TileInfo {
@@ -464,7 +532,7 @@ impl Content {
                 description: tile.description,
                 collision: tile.collision,
                 sprites,
-                ..Default::default()
+                event_handler: core::EventHandler::default(),
             });
         }
         for block in self.blocks {
@@ -472,7 +540,7 @@ impl Content {
             let event_handler = if block.automation.is_some() {
                 core::EventHandler::new(equipment::EquipmentEventHandler)
             } else {
-                core::EventHandler::default()
+                core::EventHandler::new(super::interaction::BlockEventHandler)
             };
             builder.add_block(block.id, move |_| core::BlockInfo {
                 display_name: block.display_name,
@@ -498,7 +566,17 @@ impl Content {
                 Some(Behavior::BreakParticle(_)) => {
                     core::EventHandler::new(particle::ParticleEventHandler)
                 }
-                None => core::EventHandler::default(),
+                None if entity.cargo.is_some() => {
+                    let index = resolved
+                        .inventories
+                        .iter()
+                        .position(|(name, _)| name == &format!("inventory_entity:{}", entity.id))
+                        .unwrap();
+                    core::EventHandler::new(inventory::CargoHandler(
+                        u16::try_from(index).map_err(|_| "Too many inventories")?,
+                    ))
+                }
+                None => core::EventHandler::new(super::interaction::EntityEventHandler),
             };
             builder.add_entity(entity.id, move |_| core::EntityInfo {
                 display_name: entity.display_name,
@@ -545,6 +623,7 @@ impl Content {
             builder.add_inventory(name, move |_| inventory);
         }
         builder.add_resource(move |_| generator::GeneratorResource::new(generators));
+        builder.add_resource(move |_| defs);
         builder.add_resource(move |_| equipment);
         builder.add_resource(move |_| logistics);
         builder.add_resource(move |_| crafting);
@@ -876,12 +955,12 @@ mod tests {
     fn bundled_content_resolves() {
         let content = content::Content::parse(content::STANDARD).unwrap();
         let resolved = content.resolve().unwrap();
-        assert_eq!(resolved.generators.len(), 8);
+        assert_eq!(resolved.generators.len(), 9);
         assert_eq!(resolved.equipment.catalog().len(), 6);
         assert_eq!(resolved.harvest.tiles().len(), 1);
         assert_eq!(resolved.harvest.blocks().len(), 5);
-        assert_eq!(resolved.inventory.entries().len(), 14);
-        assert_eq!(resolved.starting_items.len(), 7);
+        assert_eq!(resolved.inventory.entries().len(), 16);
+        assert_eq!(resolved.starting_items.len(), 9);
     }
 
     #[test]

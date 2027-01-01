@@ -21,7 +21,18 @@ var stock_labels := {}
 var terminal_rows := {}
 var selected_cell: Variant = null
 
+var controls
+var cargo_panel
+var cargo_owner
+var bag
+
 func _ready():
+	bag = Context.inventory.get_global()
+	cargo_panel = preload("res://scenes/inventory.tscn").instantiate()
+	add_child(cargo_panel)
+	cargo_panel.position = Vector2(530,80)
+	cargo_panel.get_node("Body/Header/Title").text = "車両収納"
+	cargo_panel.hide()
 	for entry in Context.catalog.get_blocks():
 		catalog[entry.block_type_id] = entry
 	equipment_ids = catalog.keys()
@@ -40,7 +51,7 @@ func _ready():
 			icon = ImageTexture.create_from_image(icon)
 		previews[id] = icon
 		icons[id] = [icon, entry.title + "\n" + entry.description]
-	for window in [player_inventory, equipment_panel]:
+	for window in [player_inventory, equipment_panel, cargo_panel]:
 		window.set_icons(icons)
 	for i in equipment_ids.size():
 		var id = equipment_ids[i]
@@ -56,7 +67,7 @@ func _ready():
 	for i in SelectionMode.COUNT:
 		$Modes.get_child(i).pressed.connect(select_mode.bind(i))
 	hotbar.get_node("Inventory").pressed.connect(toggle_inventory)
-	for window in [player_inventory, equipment_panel]:
+	for window in [player_inventory, equipment_panel, cargo_panel]:
 		window.closed.connect(select_mode.bind(SelectionMode.NONE))
 		window.transfer.connect(move_stack.bind(window == player_inventory))
 	equipment_panel.enabled_changed.connect(set_equipment_enabled)
@@ -64,6 +75,12 @@ func _ready():
 	field.notice.connect(_on_field_notice)
 	field.equipment.connect(open_equipment)
 	$Refresh.timeout.connect(refresh)
+	controls = preload("res://scripts/action_input.gd").new()
+	add_child(controls)
+	hotbar.get_node("Inventory").text = controls.shortcut("inventory") + "拠点管理"
+	for i in mini(4,equipment_ids.size()):
+		var id = equipment_ids[i]
+		equipment_labels[id] = controls.shortcut(str(i+1)) + catalog[id].title
 	select_mode(SelectionMode.NONE)
 	refresh()
 	$Refresh.start()
@@ -73,10 +90,12 @@ func show_message(text):
 
 func select_mode(mode, kind = -1):
 	terminal.hide()
+	cargo_owner = null
+	controls.reset()
 	var belt = catalog.has(kind) and catalog[kind].belt
 	field.select_mode(mode, kind, catalog[kind].footprint if catalog.has(kind) else Vector2i.ONE, belt)
 	selected_cell = null
-	for window in [player_inventory, equipment_panel]:
+	for window in [player_inventory, equipment_panel, cargo_panel]:
 		window.hide()
 	for i in SelectionMode.COUNT:
 		$Modes.get_child(i).modulate = Color.AQUAMARINE if mode == i and kind < 0 else Color.WHITE
@@ -85,20 +104,29 @@ func select_mode(mode, kind = -1):
 	var hint = "左クリックで配置   /   右クリックで解除" if kind >= 0 else ""
 	show_message("送り元 → 曲がり点 → 送り先   /   Esc で中止" if belt else hint)
 
-func _unhandled_input(event):
-	if event is InputEventKey and event.pressed and not event.echo:
-		match event.keycode:
-			KEY_1, KEY_2, KEY_3, KEY_4:
-				var index: int = event.keycode - KEY_1
-				if index < equipment_ids.size() and not equipment_buttons[equipment_ids[index]].disabled:
-					select_mode(SelectionMode.NONE, equipment_ids[index])
-			KEY_E, KEY_I: toggle_inventory()
-			KEY_ESCAPE: select_mode(SelectionMode.NONE)
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
+func open_cargo(target):
+	select_mode(SelectionMode.NONE)
+	cargo_owner = target
+	player_inventory.get_node("Body/Header/Title").text = "拠点在庫"
+	player_inventory.show()
+	cargo_panel.show()
+	refresh()
+
+func handle_shortcut(event):
+	if event.is_action_pressed("play_inventory") or event.is_action_pressed("play_inventory_alt"):
+		toggle_inventory()
+	elif event.is_action_pressed("play_cancel"):
+		select_mode(SelectionMode.NONE)
+	elif event.is_action_pressed("play_clear"):
 		if not field.points.is_empty():
 			field.points.pop_back()
 		else:
 			select_mode(SelectionMode.NONE)
+	else:
+		for index in mini(4,equipment_ids.size()):
+			if event.is_action_pressed("play_" + str(index+1)) and not equipment_buttons[equipment_ids[index]].disabled:
+				select_mode(SelectionMode.NONE, equipment_ids[index])
+				return
 
 func toggle_inventory():
 	var closing = terminal.visible
@@ -118,17 +146,30 @@ func open_equipment(cell):
 
 func move_stack(slot, item_id, deposit):
 	var amount = 2147483647 if Input.is_key_pressed(KEY_SHIFT) else 1
-	if equipment_panel.visible:
-		var result := Context.inventory.deposit_to_equipment(selected_cell, slot, item_id, amount) if deposit else Context.inventory.withdraw_from_equipment(selected_cell, slot, item_id, amount)
-		show_message(result.message)
+	var owner = cargo_owner if cargo_panel.visible else Context.interaction.block(selected_cell)
+	if owner == null:
+		return
+	var other = Context.inventory.get_target(owner, InventorySlot.CARGO if cargo_panel.visible else slot)
+	if other == null:
+		return
+	var result = Context.inventory.transfer(bag if deposit else other, other if deposit else bag, item_id, amount)
+	show_message(result.message)
 	refresh()
 
 func set_equipment_enabled(enabled):
-	show_message(Context.equipment.set_enabled(selected_cell, enabled).message)
+	var target = Context.interaction.block(selected_cell)
+	var data = Context.equipment.get_info(selected_cell)
+	if target != null and data != null and data.enabled != enabled:
+		var action := &"activate" if enabled else &"deactivate"
+		show_message(Context.interaction.execute(target, action, null).message)
 	refresh()
 
 func dismantle():
-	var error = Context.equipment.remove(selected_cell)
+	var target = Context.interaction.block(selected_cell)
+	if target == null:
+		refresh()
+		return
+	var error = Context.interaction.execute(target, &"remove", null)
 	if error.success:
 		field.effect("send",selected_cell,"解体回収")
 		select_mode(SelectionMode.NONE)
@@ -153,10 +194,10 @@ func refresh():
 			for node in Context.equipment.get_all():
 				if terminal_rows.has(node.cell):
 					terminal_rows[node.cell].text = node_text(node)
-	var version := Context.inventory.get_global_version()
+	var version := Context.inventory.get_version(bag)
 	if version != inventory_version:
 		inventory_version = version
-		global_items = Context.inventory.get_global_items()
+		global_items = Context.inventory.get_items(bag)
 		var amounts := {}
 		for item in global_items:
 			amounts[item.item_id] = item.amount
@@ -171,6 +212,14 @@ func refresh():
 	if field.kind >= 0 and equipment_buttons[field.kind].disabled:
 		select_mode(SelectionMode.NONE)
 	if not player_inventory.visible and not equipment_panel.visible:
+		return
+	if cargo_panel.visible:
+		var target = Context.inventory.get_target(cargo_owner, InventorySlot.CARGO)
+		if target == null or not Context.interaction.preview(cargo_owner, &"cargo", null).success:
+			select_mode(SelectionMode.NONE)
+			return
+		cargo_panel.display(Context.inventory.get_items(target))
+		player_inventory.display(global_items)
 		return
 	var allow_deposit = false
 	if equipment_panel.visible:
@@ -253,10 +302,10 @@ func fill_terminal():
 	for child in rows.get_children():
 		rows.remove_child(child)
 		child.queue_free()
-	var stock = amounts(Context.inventory.get_global_items())
+	var stock = amounts(Context.inventory.get_items(bag))
 	match tabs.current_tab:
 		0:
-			row("品目ごとの上限  %d" % Context.inventory.get_global_stack_limit())
+			row("品目ごとの上限  %d" % Context.inventory.get_stack_limit(bag))
 			for k in names:
 				stock_labels[k] = row("%s   ×%d" % [names[k].title,stock.get(k,0)]).get_child(0)
 		1:
@@ -283,7 +332,7 @@ func stack_text(stacks):
 	return "、".join(parts)
 
 func update_craft_button(button: Button, recipe: RecipeInfo):
-	var preview := Context.crafting.get_preview(recipe.recipe_id)
+	var preview := Context.crafting.preview(recipe.recipe_id)
 	var machines := PackedStringArray()
 	for machine_id in preview.required_machines:
 		machines.append(catalog[machine_id].title)

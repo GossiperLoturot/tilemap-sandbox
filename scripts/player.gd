@@ -13,8 +13,6 @@ signal view_rect_changed(rect: Rect2)
 
 
 func _process(delta) -> void:
-	var move_input = Input.get_vector("left", "right", "down", "up")
-	Context.player.queue_movement(move_input)
 
 	var location = Context.player.get_position()
 

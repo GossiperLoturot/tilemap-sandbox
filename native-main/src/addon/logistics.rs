@@ -74,11 +74,7 @@ fn def<'a>(
         .unwrap()
 }
 
-pub fn can_connect(f: &core::dataflow::Dataflow, path: &[IVec2]) -> bool {
-    validate_connection(f, path).is_ok()
-}
-
-fn validate_connection(
+pub fn plan_connection(
     f: &core::dataflow::Dataflow,
     path: &[IVec2],
 ) -> Result<
@@ -125,17 +121,24 @@ fn validate_connection(
         amount: 1,
     };
     let duration = (dist.saturating_mul(log.ticks_per_cell) / belt.rate).max(1);
+    Ok((from, to, cost, duration))
+}
+pub fn check_cost(
+    f: &core::dataflow::Dataflow,
+    cost: core::dataflow::ItemStack,
+) -> Result<(), CommandError> {
     if f.get_item_amount(inventory::global(f).unwrap(), cost.archetype_id)
         .unwrap_or_default()
         == 0
     {
         return Err(CommandError::MissingItems("Not enough belts"));
     }
-    Ok((from, to, cost, duration))
+    Ok(())
 }
 
 pub fn link(f: &mut core::dataflow::Dataflow, path: Vec<IVec2>) -> Result<i64, CommandError> {
-    let (from, to, cost, duration) = validate_connection(f, &path)?;
+    let (from, to, cost, duration) = plan_connection(f, &path)?;
+    check_cost(f, cost)?;
     let cell = f.find_resources::<LogisticsResource>().unwrap();
     let mut log = cell.borrow_mut().unwrap();
     f.remove_item(inventory::global(f).unwrap(), cost)

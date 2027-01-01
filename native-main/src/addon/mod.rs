@@ -1,17 +1,21 @@
 pub mod animal;
 pub mod automation;
 pub mod breakable;
+pub mod combat;
 pub mod content;
 pub mod crafting;
 pub mod equipment;
 pub mod generator;
+pub mod interaction;
 pub mod inventory;
 pub mod item_entity;
 pub mod logistics;
 pub mod movement;
 pub mod particle;
 pub mod player;
+pub mod projectile;
 pub mod selection;
+pub mod vehicle;
 
 #[derive(Debug, PartialEq)]
 pub enum CommandError {

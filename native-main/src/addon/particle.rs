@@ -29,14 +29,17 @@ impl ParticleResource {
         self.archetype_id
     }
 
+    #[cfg(test)]
     pub fn ids(&self) -> impl Iterator<Item = core::dataflow::EntityId> + '_ {
         self.particles.keys().copied()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.particles.is_empty()
     }
 
+    #[cfg(test)]
     pub fn contains(&self, id: core::dataflow::EntityId) -> bool {
         self.particles.contains_key(&id)
     }
@@ -46,6 +49,7 @@ pub struct ParticleEventHandler;
 
 impl core::dataflow::EventHandler<core::dataflow::EntityId> for ParticleEventHandler {
     fn on_remove(&self, flow: &mut core::dataflow::Dataflow, id: core::dataflow::EntityId) {
+        super::movement::remove(flow, id);
         flow.find_resources::<ParticleResource>()
             .unwrap()
             .borrow_mut()

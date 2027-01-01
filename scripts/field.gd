@@ -86,7 +86,15 @@ func pipe_click(cell):
 	points.append(cell)
 	notice.emit("曲がり点または送り先を選択   /   右クリックで1点戻る")
 
-func _unhandled_input(event):
+func placement(pos: Vector2, preview: bool) -> ActionResult:
+	var item = Context.interaction.item(get_parent().catalog[kind].item_id)
+	var input := InteractionInput.new()
+	input.position = pos
+	if preview:
+		return Context.interaction.preview(item, &"place", input)
+	return Context.interaction.execute(item, &"place", input)
+
+func click(event):
 	if not event is InputEventMouseButton or not event.pressed or event.button_index != MOUSE_BUTTON_LEFT:
 		return
 	var pos = get_mouse_world_position()
@@ -95,7 +103,7 @@ func _unhandled_input(event):
 		if placing_belt:
 			pipe_click(cell)
 			return
-		var error = Context.equipment.place(kind,cell)
+		var error = placement(pos, false)
 		if error.success:
 			effect("build",cell,"建築",footprint)
 		notice.emit(error.message)
@@ -103,10 +111,7 @@ func _unhandled_input(event):
 		equipment.emit(cell)
 	elif mode != SelectionMode.NONE:
 		var target = Context.selection.inspect(mode,pos)
-		if target != null and target.harvestable:
-			notice.emit(Context.selection.harvest(mode,pos).message)
-		else:
-			notice.emit(target.title if target != null else "")
+		notice.emit(target.title if target != null else "")
 
 func world_to_screen(p: Vector2) -> Vector2:
 	return camera.unproject_position(Vector3(p.x,p.y,0))
@@ -192,8 +197,15 @@ func _draw():
 				var path = PackedVector2Array()
 				for cell in route(Vector2i(start)):
 					path.append(Context.world.get_cell_center(cell))
+				if Context.equipment.exists_at(Vector2i(start)):
+					var plan = Context.logistics.preview_connection(route(Vector2i(start)))
+					if not plan.success:
+						tint = Color.TOMATO
+					$Selection.text = ("ベルト ×1  %d ticks" % plan.duration) if plan.success else plan.message
+					$Selection.position = get_local_mouse_position() + Vector2(16,12)
+					$Selection.show()
 				draw_route(path,tint,-1)
-		elif not Context.equipment.can_place(kind,Vector2i(start)):
+		elif not placement(pos, true).success:
 			tint = Color.TOMATO
 	elif mode != SelectionMode.NONE:
 		var data = Context.selection.inspect(mode,pos)

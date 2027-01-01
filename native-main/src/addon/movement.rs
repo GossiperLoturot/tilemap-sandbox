@@ -54,3 +54,69 @@ pub fn limit_movement(
     }
     position
 }
+
+// resource
+
+#[derive(Default)]
+pub struct MovementResource {
+    frame: u64,
+    seconds: f32,
+    states: ahash::AHashMap<core::dataflow::EntityId, Motion>,
+}
+
+#[derive(Default)]
+struct Motion {
+    frame: u64,
+    delta: Vec2,
+    direction: Vec2,
+}
+
+impl core::dataflow::Resource for MovementResource {}
+
+impl MovementResource {
+    pub fn begin_frame(&mut self, seconds: f32) {
+        self.frame = self.frame.wrapping_add(1);
+        self.seconds = seconds;
+    }
+    pub fn motion(&self, id: core::dataflow::EntityId) -> (Vec2, Vec2) {
+        let Some(m) = self.states.get(&id) else {
+            return Default::default();
+        };
+        let velocity = if m.frame == self.frame && self.seconds > 0. {
+            m.delta / self.seconds
+        } else {
+            Vec2::ZERO
+        };
+        (velocity, m.direction)
+    }
+}
+
+pub fn remove(flow: &core::dataflow::Dataflow, id: core::dataflow::EntityId) {
+    if let Ok(cell) = flow.find_resources::<MovementResource>() {
+        cell.borrow_mut().unwrap().states.remove(&id);
+    }
+}
+
+// Accumulate actual displacement, including collision limits and knockback.
+pub fn move_entity(
+    flow: &mut core::dataflow::Dataflow,
+    id: core::dataflow::EntityId,
+    destination: Vec2,
+) -> Result<(), core::dataflow::DataflowError> {
+    let step = destination - flow.get_entity(id)?.coord;
+    flow.move_entity(id, destination)?;
+    if let Some(direction) = step.try_normalize()
+        && let Ok(cell) = flow.find_resources::<MovementResource>()
+    {
+        let mut resource = cell.borrow_mut().unwrap();
+        let frame = resource.frame;
+        let state = resource.states.entry(id).or_default();
+        if state.frame != frame {
+            state.frame = frame;
+            state.delta = Vec2::ZERO;
+        }
+        state.delta += step;
+        state.direction = direction;
+    }
+    Ok(())
+}

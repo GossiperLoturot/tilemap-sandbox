@@ -25,6 +25,7 @@ impl InventoryResource {
         }
     }
 
+    #[cfg(test)]
     pub fn entries(&self) -> &[CatalogEntry] {
         &self.entries
     }
@@ -140,27 +141,44 @@ pub enum Direction {
     Withdraw,
 }
 
-pub fn version(f: &core::dataflow::Dataflow) -> i64 {
-    global(f)
-        .and_then(|i| f.get_inventory(i).ok())
-        .map_or(-1, |x| x.version as i64)
-}
-
-pub fn stack_limit(f: &core::dataflow::Dataflow) -> u32 {
-    global(f)
-        .and_then(|id| f.get_inventory(id).ok())
-        .and_then(|x| f.get_inventory_archetype(x.archetype_id).ok())
-        .map_or(0, |x| x.max_stack)
-}
-
-pub fn global_items(f: &core::dataflow::Dataflow) -> &[core::dataflow::ItemStack] {
-    global(f)
-        .and_then(|id| f.get_inventory(id).ok())
-        .map_or(&[], |x| &x.stacks)
-}
-
 pub fn amount(f: &core::dataflow::Dataflow, item: u16) -> u32 {
     global(f)
         .and_then(|id| f.get_item_amount(id, item).ok())
         .unwrap_or_default()
+}
+
+pub struct CargoHandler(pub u16);
+impl core::dataflow::EventHandler<u64> for CargoHandler {
+    fn on_insert(&self, f: &mut core::dataflow::Dataflow, id: u64) {
+        f.insert_inventories(core::dataflow::InventoryOwner::Entity(id), &[self.0])
+            .expect("registered vehicle cargo");
+    }
+    fn on_remove(&self, flow: &mut core::dataflow::Dataflow, id: core::dataflow::EntityId) {
+        super::interaction::remove_entity(flow, id);
+    }
+}
+pub fn destroy(f: &mut core::dataflow::Dataflow, id: u64) -> bool {
+    let mut drops = Vec::new();
+    if let Some(inv) = f.get_entity_inventory(id, 0) {
+        let items = f.get_inventory(inv).unwrap().stacks.clone();
+        let pos = f.get_entity(id).unwrap().coord;
+        for item in items {
+            match super::item_entity::ItemEntitySystem::spawn(f, pos, item) {
+                Ok(drop) => drops.push(drop),
+                Err(_) => {
+                    for drop in drops {
+                        let _ = f.remove_entity(drop);
+                    }
+                    return false;
+                }
+            }
+        }
+    }
+    if f.remove_entity(id).is_ok() {
+        return true;
+    }
+    for drop in drops {
+        let _ = f.remove_entity(drop);
+    }
+    false
 }
